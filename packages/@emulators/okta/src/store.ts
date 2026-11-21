@@ -10,6 +10,8 @@ import type {
   OktaLogEventEntry,
   OktaSession,
   OktaFactor,
+  OktaRoleAssignment,
+  OktaApiToken,
 } from "./entities.js";
 
 export interface OktaStore {
@@ -23,6 +25,8 @@ export interface OktaStore {
   logEvents: Collection<OktaLogEventEntry>;
   sessions: Collection<OktaSession>;
   factors: Collection<OktaFactor>;
+  roleAssignments: Collection<OktaRoleAssignment>;
+  apiTokens: Collection<OktaApiToken>;
 }
 
 export function getOktaStore(store: Store): OktaStore {
@@ -40,5 +44,7 @@ export function getOktaStore(store: Store): OktaStore {
     logEvents: store.collection<OktaLogEventEntry>("okta.log_events", ["uuid"]),
     sessions: store.collection<OktaSession>("okta.sessions", ["session_id", "user_okta_id"]),
     factors: store.collection<OktaFactor>("okta.factors", ["factor_id", "user_okta_id"]),
+    roleAssignments: store.collection<OktaRoleAssignment>("okta.role_assignments", ["assignment_id", "user_okta_id"]),
+    apiTokens: store.collection<OktaApiToken>("okta.api_tokens", ["token_id", "token_hash", "user_okta_id"]),
   };
 }

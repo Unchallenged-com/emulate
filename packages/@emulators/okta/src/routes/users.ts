@@ -6,6 +6,7 @@ import { revokeUserOAuthTokens } from "./oauth.js";
 import { revokeSession } from "./sessions.js";
 import { userSessions } from "../sessions.js";
 import { hashPassword } from "../credentials.js";
+import { revokeUserApiTokens } from "../api-tokens.js";
 import type { OktaUser, OktaUserStatus } from "../entities.js";
 import { groupTarget, recordManagementEvent, userEntity, type LogEventType } from "../system-log.js";
 
@@ -58,6 +59,8 @@ export function userRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
       const user = findUserByRef(oktaStore, c.req.param("userId"));
       if (!user) return oktaError(c, 404, "E0000007", "Not found: user");
       const updated = oktaStore.users.update(user.id, setLifecycleStatus(user, target)) ?? user;
+      // Deactivating a user deprovisions the API tokens they created.
+      if (target === "DEPROVISIONED") revokeUserApiTokens(store, user.okta_id);
       recordManagementEvent(store, c, auth, eventType, [userEntity(updated)]);
       // Deactivation and suspension end the user's sessions, then record user.session.clear.
       if (target === "DEPROVISIONED" || target === "SUSPENDED") clearSessions(c, auth, updated);
@@ -279,6 +282,7 @@ export function userRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     // Match Okta behavior: first delete request deactivates, second removes.
     if (user.status !== "DEPROVISIONED") {
       const deactivated = oktaStore.users.update(user.id, setLifecycleStatus(user, "DEPROVISIONED")) ?? user;
+      revokeUserApiTokens(store, user.okta_id);
       recordManagementEvent(store, c, auth, "user.lifecycle.deactivate", [userEntity(deactivated)]);
       clearSessions(c, auth, deactivated);
       return new Response(null, { status: 204 });
@@ -298,6 +302,9 @@ export function userRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     }
     for (const factor of oktaStore.factors.findBy("user_okta_id", user.okta_id)) {
       oktaStore.factors.delete(factor.id);
+    }
+    for (const role of oktaStore.roleAssignments.findBy("user_okta_id", user.okta_id)) {
+      oktaStore.roleAssignments.delete(role.id);
     }
 
     oktaStore.users.delete(user.id);
