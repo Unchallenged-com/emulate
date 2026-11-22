@@ -12,6 +12,9 @@ import type {
   OktaFactor,
   OktaRoleAssignment,
   OktaApiToken,
+  OktaPolicy,
+  OktaPolicyRule,
+  OktaNetworkZone,
 } from "./entities.js";
 
 export interface OktaStore {
@@ -27,6 +30,9 @@ export interface OktaStore {
   factors: Collection<OktaFactor>;
   roleAssignments: Collection<OktaRoleAssignment>;
   apiTokens: Collection<OktaApiToken>;
+  policies: Collection<OktaPolicy>;
+  policyRules: Collection<OktaPolicyRule>;
+  zones: Collection<OktaNetworkZone>;
 }
 
 export function getOktaStore(store: Store): OktaStore {
@@ -46,5 +52,8 @@ export function getOktaStore(store: Store): OktaStore {
     factors: store.collection<OktaFactor>("okta.factors", ["factor_id", "user_okta_id"]),
     roleAssignments: store.collection<OktaRoleAssignment>("okta.role_assignments", ["assignment_id", "user_okta_id"]),
     apiTokens: store.collection<OktaApiToken>("okta.api_tokens", ["token_id", "token_hash", "user_okta_id"]),
+    policies: store.collection<OktaPolicy>("okta.policies", ["policy_id", "type"]),
+    policyRules: store.collection<OktaPolicyRule>("okta.policy_rules", ["rule_id", "policy_id"]),
+    zones: store.collection<OktaNetworkZone>("okta.zones", ["zone_id", "name"]),
   };
 }
