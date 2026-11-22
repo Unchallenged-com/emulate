@@ -29,6 +29,8 @@ import { roleRoutes, STANDARD_ROLES } from "./routes/roles.js";
 import { hashApiToken, useApiToken } from "./api-tokens.js";
 import { policyRoutes } from "./routes/policies.js";
 import { zoneRoutes } from "./routes/zones.js";
+import { eventHookRoutes } from "./routes/event-hooks.js";
+import { logStreamRoutes } from "./routes/log-streams.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { samlRoutes } from "./routes/saml.js";
 import { userRoutes } from "./routes/users.js";
@@ -405,6 +407,8 @@ export const oktaPlugin: ServicePlugin = {
     apiTokenRoutes(ctx);
     policyRoutes(ctx);
     zoneRoutes(ctx);
+    eventHookRoutes(ctx);
+    logStreamRoutes(ctx);
   },
   seed(store: Store, baseUrl: string): void {
     seedDefaults(store, baseUrl);

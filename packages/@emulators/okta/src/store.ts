@@ -15,6 +15,8 @@ import type {
   OktaPolicy,
   OktaPolicyRule,
   OktaNetworkZone,
+  OktaEventHook,
+  OktaLogStream,
 } from "./entities.js";
 
 export interface OktaStore {
@@ -33,6 +35,8 @@ export interface OktaStore {
   policies: Collection<OktaPolicy>;
   policyRules: Collection<OktaPolicyRule>;
   zones: Collection<OktaNetworkZone>;
+  eventHooks: Collection<OktaEventHook>;
+  logStreams: Collection<OktaLogStream>;
 }
 
 export function getOktaStore(store: Store): OktaStore {
@@ -55,5 +59,7 @@ export function getOktaStore(store: Store): OktaStore {
     policies: store.collection<OktaPolicy>("okta.policies", ["policy_id", "type"]),
     policyRules: store.collection<OktaPolicyRule>("okta.policy_rules", ["rule_id", "policy_id"]),
     zones: store.collection<OktaNetworkZone>("okta.zones", ["zone_id", "name"]),
+    eventHooks: store.collection<OktaEventHook>("okta.event_hooks", ["hook_id"]),
+    logStreams: store.collection<OktaLogStream>("okta.log_streams", ["stream_id"]),
   };
 }
