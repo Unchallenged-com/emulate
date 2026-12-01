@@ -7,6 +7,7 @@ import zlib from "node:zlib";
 import { createContext as nodeCreateContext, Script as NodeScript } from "node:vm";
 import { Buffer } from "../lib/emulator-browser/buffer.ts";
 import shimCryptoDefault, * as shimCrypto from "../lib/emulator-browser/crypto.ts";
+import * as shimOs from "../lib/emulator-browser/os.ts";
 import * as shimUtil from "../lib/emulator-browser/util.ts";
 import { createContext, Script } from "../lib/emulator-browser/vm.ts";
 import * as shimZlib from "../lib/emulator-browser/zlib.ts";
@@ -287,4 +288,8 @@ test("randomInt draws integers in range and refuses the ranges node refuses", ()
     assert.throws(() => shimCrypto.randomInt(min, max), expected, `${min}, ${max}`);
   }
   assert.equal(shimCryptoDefault.randomInt, shimCrypto.randomInt);
+});
+
+test("os.hostname fails with a clear message, as the SMTP relay's socket does", () => {
+  assert.throws(() => shimOs.hostname(), /os\.hostname is not available in the browser playground/);
 });

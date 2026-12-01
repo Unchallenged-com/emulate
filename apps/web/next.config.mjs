@@ -12,6 +12,7 @@ const browserShims = {
   http: "http",
   https: "https",
   net: "net",
+  os: "os",
   path: "path",
   stream: "stream",
   url: "url",
