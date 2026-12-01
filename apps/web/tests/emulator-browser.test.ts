@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { Buffer as NodeBuffer } from "node:buffer";
 import { test } from "node:test";
+import util from "node:util";
 import zlib from "node:zlib";
 import { createContext as nodeCreateContext, Script as NodeScript } from "node:vm";
 import { Buffer } from "../lib/emulator-browser/buffer.ts";
 import shimCryptoDefault, * as shimCrypto from "../lib/emulator-browser/crypto.ts";
+import * as shimUtil from "../lib/emulator-browser/util.ts";
 import { createContext, Script } from "../lib/emulator-browser/vm.ts";
 import * as shimZlib from "../lib/emulator-browser/zlib.ts";
 
@@ -121,5 +123,58 @@ test("crc32 and deflateSync match node's zlib for the PNG encoder", () => {
     assert.equal(shimZlib.crc32(data), zlib.crc32(data));
     assert.equal(shimZlib.crc32(data, 0x1234abcd), zlib.crc32(data, 0x1234abcd));
     assert.deepEqual(new Uint8Array(zlib.inflateSync(shimZlib.deflateSync(data))), data);
+  }
+});
+
+test("inflateRawSync reads what node's deflateRawSync writes and returns a Buffer", () => {
+  for (const data of [new Uint8Array(0), bytes, new Uint8Array(bigBytes)]) {
+    const inflated = shimZlib.inflateRawSync(zlib.deflateRawSync(data));
+    assert.ok(NodeBuffer.from(inflated).equals(NodeBuffer.from(data)));
+  }
+  const request = '<samlp:AuthnRequest ID="_1"/>';
+  assert.equal(shimZlib.inflateRawSync(zlib.deflateRawSync(request)).toString("utf-8"), request);
+  assert.throws(() => zlib.inflateRawSync(NodeBuffer.from([0xff, 0xff, 0xff])));
+  assert.throws(() => shimZlib.inflateRawSync(new Uint8Array([0xff, 0xff, 0xff])));
+});
+
+test("crypto.webcrypto is the Web Crypto API, as in node", async () => {
+  assert.equal(shimCryptoDefault.webcrypto, shimCrypto.webcrypto);
+  const expected = await crypto.webcrypto.subtle.digest("SHA-256", bytes);
+  const actual = await shimCrypto.webcrypto.subtle.digest("SHA-256", bytes);
+  assert.deepEqual(new Uint8Array(actual), new Uint8Array(expected));
+});
+
+test("util.promisify resolves, rejects and honors promisify.custom like node", async () => {
+  const add = (a: number, b: number, callback: (error: Error | null, sum?: number) => void) => callback(null, a + b);
+  const fail = (callback: (error: Error) => void) => callback(new Error("boom"));
+  assert.equal(await shimUtil.promisify(add)(1, 2), await util.promisify(add)(1, 2));
+  await assert.rejects(shimUtil.promisify(fail)(), /boom/);
+  await assert.rejects(util.promisify(fail)(), /boom/);
+  const withCustom = Object.assign(() => undefined, { [util.promisify.custom]: async () => "custom" });
+  assert.equal(await shimUtil.promisify(withCustom)(), await util.promisify(withCustom)());
+  assert.equal(shimUtil.promisify.custom, util.promisify.custom);
+});
+
+test("a promisified function that throws rejects, so generateKeyPair fails clearly in the playground", async () => {
+  await assert.rejects(
+    shimUtil.promisify(shimCrypto.generateKeyPair)("rsa", { modulusLength: 2048 }),
+    /crypto\.generateKeyPair is not available in the browser playground/,
+  );
+});
+
+test("util.deprecate returns the function's result and warns once per code like node", () => {
+  const warn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...parts: unknown[]) => void warnings.push(parts.join(" "));
+  try {
+    const double = shimUtil.deprecate((value: number) => value * 2, "double is deprecated", "TEST_DEP_CODE");
+    const increment = shimUtil.deprecate((value: number) => value + 1, "double is deprecated", "TEST_DEP_CODE");
+    assert.equal(double(2), 4);
+    assert.equal(double(3), 6);
+    assert.equal(increment(1), 2);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /TEST_DEP_CODE.*double is deprecated/);
+  } finally {
+    console.warn = warn;
   }
 });

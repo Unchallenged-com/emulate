@@ -96,6 +96,9 @@ export function scryptSync(password: Input, salt: Input, keylen: number, options
   );
 }
 
+/** The Web Crypto API, which node exposes as crypto.webcrypto. */
+export const webcrypto = globalThis.crypto;
+
 export const createCipheriv = unsupportedFunction("crypto.createCipheriv");
 export const createDecipheriv = unsupportedFunction("crypto.createDecipheriv");
 export const createPublicKey = unsupportedFunction("crypto.createPublicKey");
@@ -124,6 +127,7 @@ const nodeCrypto = {
   verify,
   createSign,
   createVerify,
+  webcrypto,
 };
 
 export default nodeCrypto;
