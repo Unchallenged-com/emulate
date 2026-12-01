@@ -253,3 +253,38 @@ test("X509Certificate refuses what node refuses as a certificate", () => {
   assert.throws(() => new crypto.X509Certificate(NodeBuffer.from("garbage")));
   assert.throws(() => new shimCrypto.X509Certificate(new Uint8Array([1, 2, 3])), /not an X\.509 certificate/);
 });
+
+test("randomInt draws integers in range and refuses the ranges node refuses", () => {
+  const seen = new Set<number>();
+  for (let i = 0; i < 2000; i++) {
+    const value = shimCrypto.randomInt(0, 36);
+    assert.ok(Number.isInteger(value) && value >= 0 && value < 36, String(value));
+    seen.add(value);
+  }
+  assert.equal(seen.size, 36);
+  for (let i = 0; i < 200; i++) {
+    const value = shimCrypto.randomInt(10);
+    assert.ok(value >= 0 && value < 10);
+    const negative = shimCrypto.randomInt(-5, -2);
+    assert.ok(negative >= -5 && negative < -2);
+  }
+  assert.equal(shimCrypto.randomInt(7, 8), 7);
+  for (const [min, max] of [
+    [0, 0],
+    [5, 1],
+    [0, 2 ** 48],
+    [1.5, 3],
+    [0, Number.MAX_SAFE_INTEGER + 1],
+  ]) {
+    const expected = (() => {
+      try {
+        crypto.randomInt(min, max);
+      } catch (error) {
+        return (error as Error).constructor;
+      }
+    })();
+    assert.ok(expected, `node accepts ${min}, ${max}`);
+    assert.throws(() => shimCrypto.randomInt(min, max), expected, `${min}, ${max}`);
+  }
+  assert.equal(shimCryptoDefault.randomInt, shimCrypto.randomInt);
+});
