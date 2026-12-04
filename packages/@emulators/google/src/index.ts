@@ -247,6 +247,7 @@ function seedDefaults(store: Store, _baseUrl: string): void {
           "The latest build completed successfully in 6 minutes.\n\nArtifact upload finished and smoke checks passed.",
         label_ids: ["INBOX", "CATEGORY_UPDATES"],
         date: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        message_id: "<nightly-build@example.com>",
       },
       {
         id: "msg_build_reply",
@@ -259,8 +260,8 @@ function seedDefaults(store: Store, _baseUrl: string): void {
         body_text: "Thanks, I will review the artifact after lunch.",
         label_ids: ["SENT"],
         date: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
-        in_reply_to: "<msg_build@emulate.google.local>",
-        references: "<msg_build@emulate.google.local>",
+        in_reply_to: "<nightly-build@example.com>",
+        references: "<nightly-build@example.com>",
       },
       {
         id: "msg_draft",

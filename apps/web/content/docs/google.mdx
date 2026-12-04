@@ -19,6 +19,8 @@ Google authentication is permissive by default for local bearer-token workflows.
 
 ## Gmail
 
+A message created without an ID gets one shaped like Gmail's, 16 hexadecimal digits, and a message that starts a thread gives the thread its ID. A message without a `Message-ID` header gets one in the form Gmail sets, `<CA...@mail.gmail.com>`, in its headers and in its `raw` form.
+
 - `GET /gmail/v1/users/:userId/messages` - list messages (`q`, `labelIds`, `maxResults`, `pageToken`)
 - `GET /gmail/v1/users/:userId/messages/:id` - get message (`full`, `metadata`, `minimal`, `raw` formats)
 - `GET /gmail/v1/users/:userId/messages/:messageId/attachments/:id` - get attachment

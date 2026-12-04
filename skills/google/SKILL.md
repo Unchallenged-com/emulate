@@ -277,6 +277,8 @@ curl -X POST http://localhost:4002/oauth2/revoke \
 
 All Gmail endpoints are under `/gmail/v1/users/:userId/...` where `:userId` is `me` or the authenticated user's email.
 
+A message created without an ID gets one shaped like Gmail's, 16 hexadecimal digits, and a message that starts a thread gives the thread its ID. A message without a `Message-ID` header gets one in the form Gmail sets, `<CA...@mail.gmail.com>`, in its headers and in its `raw` form.
+
 ### Messages
 
 ```bash
