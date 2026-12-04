@@ -14,7 +14,7 @@ import {
   renderFormPostPage,
   renderUserButton,
 } from "@emulators/core";
-import type { OktaOAuthClient, OktaUser } from "../entities.js";
+import type { OktaApp, OktaOAuthClient, OktaUser } from "../entities.js";
 import {
   DEFAULT_AUDIENCE,
   DEFAULT_AUTH_SERVER_ID,
@@ -323,6 +323,41 @@ function unauthorizedOAuthError(): Response {
   });
 }
 
+function linkedClientId(app: OktaApp): unknown {
+  return (app.credentials.oauthClient as { client_id?: unknown } | undefined)?.client_id;
+}
+
+/** The app whose credentials.oauthClient.client_id is this client, if any. */
+function findLinkedApp(oktaStore: ReturnType<typeof getOktaStore>, clientId: string): OktaApp | undefined {
+  return oktaStore.apps.all().find((app) => linkedClientId(app) === clientId);
+}
+
+// Okta answers an inactive OIDC app's client as it answers an unknown client_id: a 400 with no error description at
+// /authorize, so the emulator refuses it like an unknown client at every endpoint.
+function isDeactivatedClient(oktaStore: ReturnType<typeof getOktaStore>, clientId: string): boolean {
+  const linkedApp = findLinkedApp(oktaStore, clientId);
+  return linkedApp !== undefined && linkedApp.status !== "ACTIVE";
+}
+
+/** Drops every access and refresh token issued to an app's OAuth client, and its authorization codes not yet
+ * exchanged, when the app is deactivated: Okta invalidates them for good, and reactivating the app does not revive
+ * them. */
+export function revokeAppOAuthTokens(store: Store, app: OktaApp, tokenMap?: TokenMap): void {
+  const clientId = linkedClientId(app);
+  if (typeof clientId !== "string") return;
+  for (const [code, pending] of getPendingCodes(store)) {
+    if (pending.clientId === clientId) getPendingCodes(store).delete(code);
+  }
+  for (const [token, access] of getAccessTokens(store)) {
+    if (access.clientId !== clientId) continue;
+    getAccessTokens(store).delete(token);
+    tokenMap?.delete(token);
+  }
+  for (const [token, refresh] of getRefreshTokens(store)) {
+    if (refresh.clientId === clientId) getRefreshTokens(store).delete(token);
+  }
+}
+
 /** Drops every access and refresh token issued to a user, plus any authorization code not yet exchanged so a sign-in
  * in flight cannot mint new tokens, for DELETE /api/v1/users/:userId/sessions. */
 export function revokeUserOAuthTokens(store: Store, userOktaId: string, tokenMap?: TokenMap): void {
@@ -376,6 +411,12 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     });
   });
 
+  const applicationNotFound = (c: Context<AppEnv>, clientId: string): Response =>
+    c.html(
+      renderErrorPage("Application not found", `The client_id '${clientId}' is not registered.`, SERVICE_LABEL),
+      400,
+    );
+
   const renderAuthorizePage = (c: Context<AppEnv>, authServerId: string): Response => {
     const server = resolveServer(authServerId, baseUrl, oktaStore);
     if (!server) return oktaError(c, 404, "E0000007", `Not found: authorization server '${authServerId}'`);
@@ -404,15 +445,14 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       );
     }
 
+    if (isDeactivatedClient(oktaStore, clientId)) return applicationNotFound(c, clientId);
+
     const configuredClients = getClientsForServer(oktaStore.oauthClients.all(), authServerId);
     let clientName = "";
     if (configuredClients.length > 0) {
       const client = configuredClients.find((entry) => entry.client_id === clientId);
       if (!client) {
-        return c.html(
-          renderErrorPage("Application not found", `The client_id '${clientId}' is not registered.`, SERVICE_LABEL),
-          400,
-        );
+        return applicationNotFound(c, clientId);
       }
       if (!matchesRedirectUri(redirectUri, client.redirect_uris)) {
         return c.html(
@@ -502,14 +542,13 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       return c.html(renderErrorPage("User not active", "The selected user cannot sign in.", SERVICE_LABEL), 400);
     }
 
+    if (isDeactivatedClient(oktaStore, clientId)) return applicationNotFound(c, clientId);
+
     const configuredClients = getClientsForServer(oktaStore.oauthClients.all(), authServerId);
     if (configuredClients.length > 0) {
       const client = configuredClients.find((entry) => entry.client_id === clientId);
       if (!client) {
-        return c.html(
-          renderErrorPage("Application not found", `The client_id '${clientId}' is not registered.`, SERVICE_LABEL),
-          400,
-        );
+        return applicationNotFound(c, clientId);
       }
       if (!matchesRedirectUri(redirectUri, client.redirect_uris)) {
         return c.html(
@@ -525,9 +564,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
     // Okta only lets users assigned to an app sign in to it. The app is the one whose
     // credentials.oauthClient.client_id is this client; clients without such an app are not checked.
-    const linkedApp = oktaStore.apps
-      .all()
-      .find((app) => (app.credentials.oauthClient as { client_id?: unknown } | undefined)?.client_id === clientId);
+    const linkedApp = findLinkedApp(oktaStore, clientId);
     if (
       linkedApp &&
       !oktaStore.appAssignments
@@ -593,6 +630,9 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     const validation = validateClient(oktaStore.oauthClients.all(), authServerId, creds.clientId, creds.clientSecret);
     if (validation.error) {
       return c.json(validation.error.body, validation.error.status as 401);
+    }
+    if (isDeactivatedClient(oktaStore, creds.clientId)) {
+      return c.json({ error: "invalid_client", error_description: "Unknown client." }, 401);
     }
     const validatedClient = validation.client;
 
@@ -849,6 +889,9 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     const validation = validateClient(oktaStore.oauthClients.all(), authServerId, creds.clientId, creds.clientSecret);
     if (validation.error) {
       return c.json(validation.error.body, validation.error.status as 401);
+    }
+    if (isDeactivatedClient(oktaStore, creds.clientId)) {
+      return c.json({ error: "invalid_client", error_description: "Unknown client." }, 401);
     }
 
     const now = Math.floor(Date.now() / 1000);

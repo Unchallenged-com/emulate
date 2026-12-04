@@ -10,6 +10,7 @@ import {
   userResponse,
 } from "../route-helpers.js";
 import { getOktaStore } from "../store.js";
+import { revokeAppOAuthTokens } from "./oauth.js";
 
 export function appRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void {
   const oktaStore = getOktaStore(store);
@@ -136,6 +137,7 @@ export function appRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void
     if (!appEntity) return oktaError(c, 404, "E0000007", "Not found: app");
 
     const updated = oktaStore.apps.update(appEntity.id, { status: "INACTIVE" });
+    revokeAppOAuthTokens(store, appEntity, tokenMap);
     return c.json(appResponse(baseUrl, updated ?? appEntity));
   });
 

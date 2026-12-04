@@ -54,6 +54,8 @@ Only `ACTIVE` users can sign in: a suspended, deactivated, staged, or provisione
 
 An app whose `credentials.oauthClient.client_id` names an OIDC client restricts that client's sign-in to the users assigned to the app: an unassigned user is sent back to the `redirect_uri` with `error=access_denied`, in the request's `response_mode` (`query` or `form_post`). Clients that no app links to are not checked.
 
+Deactivating such an app refuses its client as an unknown client: `/authorize` answers `400` and the token and introspection endpoints answer `401` with `invalid_client`. It also invalidates the access tokens, refresh tokens and authorization codes issued to the client, and reactivating the app does not make them valid again.
+
 - `GET /api/v1/apps` — list apps
 - `POST /api/v1/apps` — create app
 - `GET /api/v1/apps/:appId` — get app
