@@ -203,6 +203,23 @@ export function generateUid(prefix = ""): string {
   return prefix ? `${prefix}_${id}` : id;
 }
 
+// Gmail's message and thread IDs are the hexadecimal form of a 64-bit unsigned integer (IMAP's X-GM-MSGID and
+// X-GM-THRID give the same integer in decimal). The first digit is not zero, so the ID keeps its 16 digits when it is
+// converted to that integer and back.
+function generateGmailId(gs: GoogleStore): string {
+  for (;;) {
+    const bytes = randomBytes(8);
+    if (bytes[0] < 0x10) bytes[0] |= 0x10;
+    const id = bytes.toString("hex");
+    if (!gs.messages.findOneBy("gmail_id", id)) return id;
+  }
+}
+
+// The form of the Message-ID header Gmail gives the mail it sends: "CA", 49 characters, and mail.gmail.com.
+function generateRfc822MessageId(): string {
+  return `<CA${randomBytes(37).toString("base64url").slice(0, 49)}@mail.gmail.com>`;
+}
+
 export function generateDraftId(): string {
   const entropy = randomBytes(4).readUInt32BE(0).toString();
   return `r-${Date.now()}${entropy}`;
@@ -465,9 +482,11 @@ export function createStoredMessage(
   };
 
   const internalDateMs = resolveInternalDate(input.internal_date ?? input.date ?? parsedRaw?.date_header ?? undefined);
-  const gmailId = input.gmail_id ?? generateUid("msg");
-  const threadId = resolveThreadId(gs, input.user_email, input.thread_id, merged.in_reply_to, merged.references);
-  const messageId = merged.message_id ?? `<${gmailId}@emulate.google.local>`;
+  const gmailId = input.gmail_id ?? generateGmailId(gs);
+  // A message that starts a thread gives the thread its own ID, as in Gmail.
+  const threadId =
+    resolveThreadId(gs, input.user_email, input.thread_id, merged.in_reply_to, merged.references) ?? gmailId;
+  const messageId = merged.message_id ?? generateRfc822MessageId();
   const baseLabelIds = dedupeLabelIds(input.label_ids ?? options?.defaultLabelIds ?? []);
 
   if (options?.createMissingCustomLabels) {
@@ -481,7 +500,7 @@ export function createStoredMessage(
   const snippet =
     input.snippet?.trim() || deriveSnippet(merged.body_text ?? merged.body_html ?? merged.subject) || merged.subject;
   const raw =
-    merged.raw ??
+    (merged.raw && withMessageIdHeader(merged.raw, parsedRaw, messageId)) ??
     buildRawMessage({
       from: merged.from,
       to: merged.to,
@@ -563,7 +582,7 @@ export function updateStoredMessage(
     input.snippet?.trim() || deriveSnippet(merged.body_text ?? merged.body_html ?? merged.subject) || merged.subject;
   const labelIds = dedupeLabelIds(input.label_ids ?? message.label_ids);
   const raw =
-    merged.raw ??
+    (merged.raw && withMessageIdHeader(merged.raw, parsedRaw, merged.message_id)) ??
     buildRawMessage({
       from: merged.from,
       to: merged.to,
@@ -1354,7 +1373,7 @@ function resolveThreadId(
   explicitThreadId: string | undefined,
   inReplyTo: string | null,
   references: string | null,
-): string {
+): string | undefined {
   if (explicitThreadId) return explicitThreadId;
 
   const linkedIds = [inReplyTo, references]
@@ -1369,7 +1388,7 @@ function resolveThreadId(
     if (linkedMessage) return linkedMessage.thread_id;
   }
 
-  return generateUid("thr");
+  return undefined;
 }
 
 function replaceMessageAttachments(gs: GoogleStore, message: GoogleMessage, attachments: ParsedAttachment[]): void {
@@ -1982,6 +2001,18 @@ function isAttachmentNode(node: ParsedMimeNode): boolean {
   if (disposition.includes("inline") && !node.mimeType.startsWith("text/")) return true;
 
   return false;
+}
+
+/** The raw message with the Message-ID header the message carries added, when the client's raw message has none: the
+ * message Gmail stores and sends always has one. */
+function withMessageIdHeader(raw: string, parsedRaw: ParsedRawMessage | null, messageId: string | null): string {
+  if (!parsedRaw || parsedRaw.message_id || !messageId) return raw;
+  const source = decodeBase64Like(raw).toString("utf8");
+  const separator = source.search(/\r?\n\r?\n/);
+  const head = separator >= 0 ? source.slice(0, separator) : source;
+  const rest = separator >= 0 ? source.slice(separator) : "";
+  const newline = head.includes("\r\n") ? "\r\n" : "\n";
+  return Buffer.from(`${head}${newline}Message-ID: ${messageId}${rest}`, "utf8").toString("base64url");
 }
 
 function decodeBase64Like(value: string): Buffer {

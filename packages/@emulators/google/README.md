@@ -32,6 +32,8 @@ npm install @emulators/google
 - `POST /gmail/v1/users/:userId/messages/:id/trash` — trash message
 - `POST /gmail/v1/users/:userId/messages/:id/untrash` — untrash message
 
+A message created without an ID gets one shaped like Gmail's, 16 hexadecimal digits, and a message that starts a thread gives the thread its ID. A message without a `Message-ID` header gets one in the form Gmail sets, `<CA...@mail.gmail.com>`, in its headers and in its `raw` form.
+
 ### Drafts
 - `GET /gmail/v1/users/:userId/drafts` — list drafts
 - `POST /gmail/v1/users/:userId/drafts` — create draft
