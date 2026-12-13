@@ -69,12 +69,25 @@ export function getBrowserSessionLogin(store: Store, sessionId: string): string 
   return getSessionMap(store).get(sessionId) ?? null;
 }
 
-/** The sign-in picker: one button per seeded user, posting to the OAuth callback. */
+/**
+ * Signs the browser in to a personal account with an `_emu_session` cookie for `login`, and returns the session id.
+ * The browser keeps its session (and its SAML sessions) when the same account signs in again.
+ */
+export function openBrowserSession(store: Store, c: Context<AppEnv>, login: string): string {
+  const existing = getBrowserSession(store, c);
+  const sessionId = existing && existing.login === login ? existing.sessionId : randomBytes(24).toString("base64url");
+  getSessionMap(store).set(sessionId, login);
+  c.header("Set-Cookie", `_emu_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`);
+  return sessionId;
+}
+
+/** The sign-in picker: one button per seeded user, posting its login and `hiddenFields` to `formAction`. */
 export function renderSignInPicker(
   store: Store,
   baseUrl: string,
   subtitle: string,
-  hiddenFields: { redirect_uri: string; scope: string; state: string; client_id: string },
+  formAction: string,
+  hiddenFields: Record<string, string>,
 ): string {
   const gh = getGitHubStore(store);
   const users = [...gh.users.all()].sort((a, b) => a.login.localeCompare(b.login));
@@ -88,7 +101,7 @@ export function renderSignInPicker(
         login: full.login,
         name: full.name ?? undefined,
         email: full.email ?? undefined,
-        formAction: "/login/oauth/callback",
+        formAction,
         hiddenFields: { login: u.login, ...hiddenFields },
       });
     })
@@ -168,7 +181,14 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       ? `Authorize <strong>${escapeHtml(oauthAppForSubtitle.name)}</strong> to access your account.`
       : "Choose a seeded user to authorize this application.";
 
-    return c.html(renderSignInPicker(store, baseUrl, subtitleText, { redirect_uri, scope, state, client_id }));
+    return c.html(
+      renderSignInPicker(store, baseUrl, subtitleText, "/login/oauth/callback", {
+        redirect_uri,
+        scope,
+        state,
+        client_id,
+      }),
+    );
   });
 
   // ---------- OAuth callback (user selection) ----------
@@ -184,12 +204,8 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     const rejection = callbackRegistrationError(client_id, redirect_uri, gh.oauthApps.all());
     if (rejection) return c.html(renderErrorPage(rejection.title, rejection.message, SERVICE_LABEL), 400);
 
-    // Keep the browser session (and its SAML sessions) when the same account signs in again.
     const existingSession = getBrowserSession(store, c);
-    const sessionId =
-      existingSession && existingSession.login === login
-        ? existingSession.sessionId
-        : randomBytes(24).toString("base64url");
+    const sessionId = openBrowserSession(store, c, login);
 
     const user = gh.users.findOneBy("login", login);
     const ssoOrgIds =
@@ -214,9 +230,6 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       "github.oauth",
       `[OAuth callback] generated code: ${code.slice(0, 8)}... for login=${login}, pendingCodes size: ${getPendingCodes(store).size}`,
     );
-
-    getSessionMap(store).set(sessionId, login);
-    c.header("Set-Cookie", `_emu_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`);
 
     const sep = redirect_uri.includes("?") ? "&" : "?";
     const target = `${redirect_uri}${sep}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;

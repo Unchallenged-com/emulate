@@ -2,7 +2,17 @@ import { generateKeyPairSync, sign } from "crypto";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { createServer, type AppKeyResolver, type Hono, type Store } from "@emulators/core";
 import { createAppKeyResolver, getGitHubStore, githubPlugin, seedFromConfig } from "../index.js";
-import { base, buildResponse, consume, hiddenField, idpKey, idpUrl, signIn, startSso } from "./saml-fixtures.js";
+import {
+  base,
+  buildResponse,
+  consume,
+  hiddenField,
+  idpKey,
+  idpUrl,
+  pickAccount,
+  signIn,
+  startSso,
+} from "./saml-fixtures.js";
 
 const PAT = "ghp_octocat_token";
 const AUTHORIZED_PAT = "ghp_octocat_authorized";
@@ -181,6 +191,22 @@ describe("GitHub organization SAML SSO for personal access tokens", () => {
     const html = await page.text();
     expect(html).toContain(`action="${idpUrl}"`);
     expect(hiddenField(html, "RelayState")).toBe(url.searchParams.get("return_to"));
+  });
+
+  it("keeps the authorization request through the account picker of /orgs/:org/sso", async () => {
+    const { app } = createTestApp();
+    const returnTo = ssoUrl(await api(app, "/repos/acme/secret", PAT)).searchParams.get("return_to")!;
+
+    const picker = await app.request(`${base}${returnTo}`);
+    expect(picker.status).toBe(200);
+    const { res, sessionId } = await pickAccount(app, await picker.text(), "octocat");
+    expect(res.status).toBe(302);
+    expect(sessionId).not.toBeNull();
+    expect(res.headers.get("Location")).toBe(returnTo);
+
+    const { html } = await startSso(app, sessionId!, `?${returnTo.split("?")[1]}`);
+    expect(html).toContain(`action="${idpUrl}"`);
+    expect(hiddenField(html, "RelayState")).toBe(returnTo);
   });
 
   it("accepts the token once the user authorizes it with a SAML session", async () => {

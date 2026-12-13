@@ -14,13 +14,14 @@ import {
   idpKey,
   otherKey,
   signIn,
+  pickAccount,
   hiddenField,
   startSso,
   buildResponse,
   consume,
 } from "./saml-fixtures.js";
 
-function createTestApp(saml?: { issuer?: string }) {
+function createTestApp(saml?: { issuer?: string }, options: { oauthApps?: boolean } = {}) {
   // Built the way the CLI builds it: an App key resolver over the store, and a fallback user.
   const keys: { resolve?: AppKeyResolver } = {};
   const { app, store } = createServer(githubPlugin, {
@@ -40,6 +41,18 @@ function createTestApp(saml?: { issuer?: string }) {
       },
       { login: "plain" },
     ],
+    ...(options.oauthApps
+      ? {
+          oauth_apps: [
+            {
+              client_id: "Iv1.portal",
+              client_secret: "portal-secret",
+              name: "Portal",
+              redirect_uris: ["http://localhost:3000/callback"],
+            },
+          ],
+        }
+      : {}),
   });
   return { app, store };
 }
@@ -81,10 +94,27 @@ describe("GitHub organization SAML sign-in request", () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("Sign in to GitHub");
-    expect(html).toContain('action="/login/oauth/callback"');
-    expect(hiddenField(html, "redirect_uri")).toBe(`${base}/orgs/acme/sso`);
+    expect(html).toContain('action="/orgs/acme/sso"');
+    expect(hiddenField(html, "client_id")).toBeNull();
     expect(hiddenField(html, "SAMLRequest")).toBeNull();
   });
+
+  for (const oauthApps of [false, true]) {
+    it(`signs the browser in from the account picker and continues to the identity provider${oauthApps ? " when OAuth apps are registered" : ""}`, async () => {
+      const { app } = createTestApp(undefined, { oauthApps });
+      const picker = await app.request(`${base}/orgs/acme/sso?return_to=%2Facme%2Frepo`);
+      const { res, sessionId } = await pickAccount(app, await picker.text(), "hubot");
+      expect(res.status).toBe(302);
+      expect(sessionId).not.toBeNull();
+      const location = new URL(res.headers.get("Location")!, base);
+      expect(`${location.origin}${location.pathname}${location.search}`).toBe(
+        `${base}/orgs/acme/sso?return_to=%2Facme%2Frepo`,
+      );
+      const { html } = await startSso(app, sessionId!, location.search);
+      expect(html).toContain(`action="${idpUrl}"`);
+      expect(hiddenField(html, "RelayState")).toBe("/acme/repo");
+    });
+  }
 
   it("does not take the API fallback user as a browser session", async () => {
     const { app } = createTestApp();

@@ -73,7 +73,7 @@ GitHub API coverage:
   DELETE /applications/:client_id/token and /grant revoke an OAuth app's token or grant.
   Set github.strict_scopes: true to reject tokens the emulator did not issue with 401 Bad credentials.
   Organization SAML SSO: seed github.orgs[].saml with sign_on_url, issuer, and public_certificate.
-  GET /orgs/:org/saml/metadata, GET /orgs/:org/sso, and POST /orgs/:org/saml/consume act as the service provider.
+  GET /orgs/:org/saml/metadata, GET and POST /orgs/:org/sso, and POST /orgs/:org/saml/consume act as the service provider.
   With saml.enforced or a linked identity, members' tokens need SAML SSO authorization (403; X-GitHub-SSO for personal access tokens).
   Owners list and revoke them with GET/DELETE /orgs/:org/credential-authorizations and its revoke endpoints.
 

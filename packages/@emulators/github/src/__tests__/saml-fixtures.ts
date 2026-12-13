@@ -130,6 +130,29 @@ export async function signIn(app: Hono, login: string): Promise<string> {
   return match![1];
 }
 
+/** Submits the account picker's form for `login` as the browser would, and returns the browser session it opens. */
+export async function pickAccount(
+  app: Hono,
+  html: string,
+  login: string,
+): Promise<{ res: Response; sessionId: string | null }> {
+  const form = [...html.matchAll(/<form[^>]*action="([^"]*)"[^>]*>([\s\S]*?)<\/form>/g)].find(
+    (match) => hiddenField(match[2], "login") === login,
+  );
+  expect(form).toBeDefined();
+  const fields = new URLSearchParams();
+  for (const input of form![2].matchAll(/name="([^"]*)" value="([^"]*)"/g)) {
+    fields.set(input[1], hiddenField(input[0], input[1])!);
+  }
+  const res = await app.request(`${base}${form![1]}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: fields,
+  });
+  const match = /_emu_session=([^;]+)/.exec(res.headers.get("Set-Cookie") ?? "");
+  return { res, sessionId: match ? match[1] : null };
+}
+
 export function hiddenField(html: string, name: string): string | null {
   const match = new RegExp(`name="${name}" value="([^"]*)"`).exec(html);
   return match
