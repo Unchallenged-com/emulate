@@ -20,6 +20,7 @@ import {
 } from "../directory.js";
 import type { GoogleGroup, GoogleGroupMember, GoogleUser } from "../entities.js";
 import { getAuthenticatedEmail, googleApiError } from "../helpers.js";
+import { revokeGmailRefreshTokens } from "../oauth-tokens.js";
 import { parseGoogleBody } from "../route-helpers.js";
 import { getGoogleStore } from "../store.js";
 
@@ -270,6 +271,7 @@ export function adminDirectoryRoutes({ app, store, baseUrl }: RouteContext): voi
     if (gal !== undefined) changes.include_in_global_address_list = gal;
 
     const updated = gs.users.update(user.id, changes) ?? user;
+    if (password !== undefined) revokeGmailRefreshTokens(store, user.email);
     return json(c, userResource(store, updated));
   };
   app.put(`${PREFIX}/users/:userKey`, updateUser);

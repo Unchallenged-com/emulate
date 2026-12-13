@@ -52,6 +52,20 @@ export function issueAccessToken(
   return token;
 }
 
+// The Gmail API's scopes (https://developers.google.com/workspace/gmail/api/auth/scopes).
+function isGmailScope(scope: string): boolean {
+  return scope === "https://mail.google.com/" || scope.startsWith("https://www.googleapis.com/auth/gmail.");
+}
+
+// A refresh token stops working when "The user changed passwords and the refresh token contains Gmail scopes."
+// (https://developers.google.com/identity/protocols/oauth2#expiration)
+export function revokeGmailRefreshTokens(store: Store, email: string): void {
+  const refreshTokens = getRefreshTokens(store);
+  for (const [token, record] of refreshTokens) {
+    if (record.email === email && record.scope.split(/\s+/).some(isGmailScope)) refreshTokens.delete(token);
+  }
+}
+
 export function revokeToken(store: Store, tokenMap: TokenMap | undefined, token: string): void {
   const accessTokens = getAccessTokens(store);
   const refreshTokens = getRefreshTokens(store);
