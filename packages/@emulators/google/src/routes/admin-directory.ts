@@ -23,7 +23,7 @@ import {
 } from "../directory.js";
 import type { GoogleGroup, GoogleGroupMember, GoogleUser } from "../entities.js";
 import { googleApiError } from "../helpers.js";
-import { clientGrants, revokeClientTokens } from "../oauth-tokens.js";
+import { clientGrants, revokeClientTokens, revokeGmailRefreshTokens } from "../oauth-tokens.js";
 import { parseGoogleBody } from "../route-helpers.js";
 import { groupEvent, param, recordAdminActivity, userEvent } from "../reports.js";
 import { getGoogleStore } from "../store.js";
@@ -296,6 +296,7 @@ export function adminDirectoryRoutes({ app, store, baseUrl, tokenMap }: RouteCon
       );
     }
     recordAdminActivity(c, store, events);
+    if (password !== undefined) revokeGmailRefreshTokens(store, user.email);
     return json(c, userResource(store, updated));
   };
   app.put(`${PREFIX}/users/:userKey`, updateUser);
