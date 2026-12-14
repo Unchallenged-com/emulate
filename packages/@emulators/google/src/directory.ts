@@ -157,6 +157,36 @@ export function groupContains(gs: GoogleStore, group: GoogleGroup, ancestor: Goo
   return false;
 }
 
+/**
+ * Whether the address gets what is shared with the group: as a direct member, or as a member of a group nested in it.
+ * External members of a nested group do not:
+ * https://knowledge.workspace.google.com/admin/groups/add-a-group-to-another-group
+ */
+export function receivesGroupShares(gs: GoogleStore, groupEmail: string, email: string): boolean {
+  const group = findGroupByKey(gs, groupEmail);
+  if (!group) return false;
+  const address = email.toLowerCase();
+  const seen = new Set<string>([group.google_id]);
+  let level = gs.groupMembers.findBy("group_google_id", group.google_id);
+  let direct = true;
+  while (level.length > 0) {
+    const next: GoogleGroupMember[] = [];
+    for (const member of level) {
+      if (member.type === "GROUP") {
+        if (!seen.has(member.member_id)) {
+          seen.add(member.member_id);
+          next.push(...gs.groupMembers.findBy("group_google_id", member.member_id));
+        }
+      } else if (member.email.toLowerCase() === address && (direct || member.type === "USER")) {
+        return true;
+      }
+    }
+    level = next;
+    direct = false;
+  }
+  return false;
+}
+
 /** Removes every membership of a deleted user or group, and a deleted group's own members. */
 export function removeMemberships(store: Store, memberId: string): void {
   const gs = getGoogleStore(store);

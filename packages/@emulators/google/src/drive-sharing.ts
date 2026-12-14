@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { GoogleDriveItem, GoogleDrivePermission } from "./entities.js";
+import { findGroupByKey, receivesGroupShares } from "./directory.js";
 import type { GoogleStore } from "./store.js";
 
 // Drive sharing (https://developers.google.com/workspace/drive/api/guides/manage-sharing) for items in My Drive: the
@@ -73,7 +74,7 @@ export function effectivePermissions(gs: GoogleStore, item: GoogleDriveItem): Go
 
 /**
  * The user's role on the item, and whether the item is shared with the user by name (a user permission), which puts it
- * in their file list. Domain and link permissions give access to whoever has the item's ID, without listing it.
+ * in their file list. Group, domain and link permissions give access to whoever has the item's ID, without listing it.
  */
 export function accessOf(
   gs: GoogleStore,
@@ -88,6 +89,7 @@ export function accessOf(
     const matches =
       permission.type === "anyone" ||
       (permission.type === "user" && normalize(permission.email_address ?? "") === normalize(userEmail)) ||
+      (permission.type === "group" && receivesGroupShares(gs, permission.email_address ?? "", userEmail)) ||
       (permission.type === "domain" && domains.includes(normalize(permission.domain ?? "")));
     if (!matches) continue;
     named ||= permission.type === "user";
@@ -142,7 +144,9 @@ export function formatPermission(gs: GoogleStore, permission: GoogleDrivePermiss
       ? permission.domain
       : permission.type === "user"
         ? gs.users.all().find((user) => normalize(user.email) === normalize(permission.email_address ?? ""))?.name
-        : undefined;
+        : permission.type === "group"
+          ? findGroupByKey(gs, permission.email_address ?? "")?.name
+          : undefined;
   return {
     kind: "drive#permission",
     id: permission.permission_id,
