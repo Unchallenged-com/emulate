@@ -22,6 +22,8 @@ Default org server and custom authorization server paths (`/oauth2/:authServerId
 
 Only `ACTIVE` users can sign in: a suspended, deactivated, staged, or provisioned user is refused at the sign-in page.
 
+Once a user is suspended or deactivated, the tokens already issued to them stop working: introspection reports them inactive, `userinfo` answers `401`, and the refresh grant answers `400` `invalid_grant`. They work again if the user becomes active again.
+
 ## SAML 2.0
 
 An app with `sign_on_mode: SAML_2_0` (or `signOnMode: "SAML_2_0"` through the Apps API) is a SAML 2.0 identity provider for one service provider. Each SAML app has an external key (`exk...`): set it with `external_key` in the seed config, or let the emulator generate one. The issuer and metadata entity ID are `http://www.okta.com/{externalKey}`.
