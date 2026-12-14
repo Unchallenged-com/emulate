@@ -66,8 +66,11 @@ export function draftRoutes({ app, store }: RouteContext): void {
     if (!sent) {
       return googleApiError(c, 404, "Requested entity was not found.", "notFound", "NOT_FOUND");
     }
-    const { outside, raw } = deliverSentMessage(gs, sent);
-    if (raw) relaySentMessage(store, sent, outside, raw);
+    const { outside, raw, forwarded } = deliverSentMessage(gs, sent);
+    if (raw) {
+      relaySentMessage(store, sent, outside, raw);
+      for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);
+    }
     const message = gs.messages.get(sent.id) ?? sent;
 
     return c.json({
