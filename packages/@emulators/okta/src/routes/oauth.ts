@@ -269,6 +269,14 @@ function parseScope(scope: string): string[] {
     .filter(Boolean);
 }
 
+// Okta stops honoring a suspended or deactivated user's tokens: they fail introspection, and the refresh grant only
+// serves active users (release notes OKTA-1090006 and 2021.08.2). Checked on each use, so tokens are not deleted.
+function ownerIsInactive(oktaStore: ReturnType<typeof getOktaStore>, userOktaId: string | null): boolean {
+  if (!userOktaId) return false;
+  const status = oktaStore.users.findOneBy("okta_id", userOktaId)?.status;
+  return status === "SUSPENDED" || status === "DEPROVISIONED";
+}
+
 function collectUserGroups(oktaStore: ReturnType<typeof getOktaStore>, user: OktaUser): string[] {
   const memberships = oktaStore.groupMemberships.findBy("user_okta_id", user.okta_id);
   const names: string[] = [];
@@ -697,6 +705,9 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
       const user = oktaStore.users.findOneBy("okta_id", existing.userOktaId);
       if (!user) return c.json({ error: "invalid_grant", error_description: "Unknown user." }, 400);
+      if (ownerIsInactive(oktaStore, user.okta_id)) {
+        return c.json({ error: "invalid_grant", error_description: "The refresh token is invalid or expired." }, 400);
+      }
       getRefreshTokens(store).delete(refreshToken);
 
       const now = Math.floor(Date.now() / 1000);
@@ -801,7 +812,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     }
 
     const user = oktaStore.users.findOneBy("okta_id", access.userOktaId);
-    if (!user) return unauthorizedOAuthError();
+    if (!user || ownerIsInactive(oktaStore, user.okta_id)) return unauthorizedOAuthError();
 
     const claims: Record<string, unknown> = {
       sub: user.okta_id,
@@ -853,7 +864,12 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
     const now = Math.floor(Date.now() / 1000);
     const access = getAccessTokens(store).get(token);
-    if (access && access.authServerId === authServerId && access.expiresAt > now) {
+    if (
+      access &&
+      access.authServerId === authServerId &&
+      access.expiresAt > now &&
+      !ownerIsInactive(oktaStore, access.userOktaId)
+    ) {
       return c.json({
         active: true,
         token_type: "Bearer",
@@ -869,7 +885,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     }
 
     const refresh = getRefreshTokens(store).get(token);
-    if (refresh && refresh.authServerId === authServerId) {
+    if (refresh && refresh.authServerId === authServerId && !ownerIsInactive(oktaStore, refresh.userOktaId)) {
       return c.json({
         active: true,
         token_type: "refresh_token",

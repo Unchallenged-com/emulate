@@ -22,6 +22,8 @@ Default org server and custom authorization server paths (`/oauth2/:authServerId
 
 Only `ACTIVE` users can sign in: a suspended, deactivated, staged, or provisioned user is refused at the sign-in page.
 
+Once a user is suspended or deactivated, the tokens already issued to them stop working: introspection reports them inactive, `userinfo` answers `401`, and the refresh grant answers `400` `invalid_grant`. They work again if the user becomes active again.
+
 ## Users
 
 - `GET /api/v1/users` — list users
