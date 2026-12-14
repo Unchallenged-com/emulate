@@ -194,15 +194,27 @@ export function samlRoutes({ app, store, baseUrl }: RouteContext): void {
     const session = getBrowserSession(store, c);
     if (!session || !gh.users.findOneBy("login", session.login)) {
       return c.html(
-        renderSignInPicker(store, baseUrl, "Sign in to your personal account to continue.", "/login/oauth/callback", {
-          redirect_uri: `${baseUrl}/login/sso?return_to=${encodeURIComponent(returnTo)}`,
-          scope: "",
-          state: "",
-          client_id: "",
+        renderSignInPicker(store, baseUrl, "Sign in to your personal account to continue.", "/login/sso", {
+          return_to: returnTo,
         }),
       );
     }
     return c.redirect(returnTo, 302);
+  });
+
+  // As on /orgs/:org/sso, the picker signs the browser in to a personal account, not an OAuth app.
+  app.post("/login/sso", async (c) => {
+    const body = (await c.req.parseBody()) as Record<string, string>;
+    const returnTo = typeof body.return_to === "string" ? localPath(body.return_to, baseUrl) : null;
+    if (!returnTo) {
+      return c.html(renderErrorPage("Bad Request", "The return_to parameter is missing.", SERVICE_LABEL), 400);
+    }
+    const user = typeof body.login === "string" ? gh.users.findOneBy("login", body.login) : undefined;
+    if (!user) {
+      return c.html(renderErrorPage("Bad Request", "Choose an account to sign in with.", SERVICE_LABEL), 400);
+    }
+    openBrowserSession(store, c, user.login);
+    return c.redirect(`/login/sso?return_to=${encodeURIComponent(returnTo)}`, 302);
   });
 
   app.post("/orgs/:org/saml/consume", async (c) => {

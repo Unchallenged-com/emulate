@@ -28,7 +28,7 @@ const { privateKey: appPrivateKey } = generateKeyPairSync("rsa", {
   publicKeyEncoding: { type: "pkcs1", format: "pem" },
 });
 
-function createTestApp(options: { enforced?: boolean } = {}) {
+function createTestApp(options: { enforced?: boolean; oauthApps?: boolean } = {}) {
   // Built the way the CLI builds it: seeded tokens, an App key resolver over the store, and a fallback user.
   const keys: { resolve?: AppKeyResolver } = {};
   const { app, store } = createServer(githubPlugin, {
@@ -62,6 +62,18 @@ function createTestApp(options: { enforced?: boolean } = {}) {
       { owner: "acme", name: "secret", private: true },
       { owner: "plain", name: "secret", private: true },
     ],
+    ...(options.oauthApps
+      ? {
+          oauth_apps: [
+            {
+              client_id: "Iv1.portal",
+              client_secret: "portal-secret",
+              name: "Portal",
+              redirect_uris: ["http://localhost:3000/callback"],
+            },
+          ],
+        }
+      : {}),
     apps: [
       {
         app_id: 42,
@@ -184,13 +196,33 @@ describe("GitHub organization SAML SSO for personal access tokens", () => {
 
     const anonymous = await app.request(url.toString());
     expect(anonymous.status).toBe(200);
-    expect(hiddenField(await anonymous.text(), "redirect_uri")).toBe(url.toString());
+    const picker = await anonymous.text();
+    expect(picker).toContain('action="/login/sso"');
+    expect(hiddenField(picker, "client_id")).toBeNull();
 
-    const sessionId = await signIn(app, "octocat");
-    const page = await authorizationPage(app, sessionId, url);
+    const { res, sessionId } = await pickAccount(app, picker, "octocat");
+    expect(res.status).toBe(302);
+    expect(sessionId).not.toBeNull();
+    expect(new URL(res.headers.get("Location")!, base).toString()).toBe(url.toString());
+    const page = await authorizationPage(app, sessionId!, url);
     const html = await page.text();
     expect(html).toContain(`action="${idpUrl}"`);
     expect(hiddenField(html, "RelayState")).toBe(url.searchParams.get("return_to"));
+  });
+
+  it("signs the browser in from the /login/sso account picker when OAuth apps are registered", async () => {
+    const { app } = createTestApp({ oauthApps: true });
+    const url = ssoUrl(await api(app, "/repos/acme/secret", PAT));
+
+    const picker = await app.request(url.toString());
+    const { res, sessionId } = await pickAccount(app, await picker.text(), "octocat");
+    expect(res.status).toBe(302);
+    expect(sessionId).not.toBeNull();
+    const next = await app.request(new URL(res.headers.get("Location")!, base).toString(), {
+      headers: cookie(sessionId!),
+    });
+    expect(next.status).toBe(302);
+    expect(next.headers.get("Location")).toBe(url.searchParams.get("return_to"));
   });
 
   it("keeps the authorization request through the account picker of /orgs/:org/sso", async () => {
