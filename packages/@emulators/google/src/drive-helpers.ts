@@ -1,5 +1,6 @@
 import { generateUid, normalizeLimit, parseOffset } from "./helpers.js";
 import type { GoogleDriveItem } from "./entities.js";
+import { listedDriveItems } from "./drive-sharing.js";
 import type { GoogleStore } from "./store.js";
 
 export const GOOGLE_DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
@@ -53,16 +54,12 @@ export function createDriveItemRecord(gs: GoogleStore, input: GoogleDriveItemInp
   return item;
 }
 
-export function getDriveItemById(gs: GoogleStore, userEmail: string, fileId: string): GoogleDriveItem | undefined {
-  return gs.driveItems.findBy("user_email", userEmail).find((item) => item.google_id === fileId);
-}
-
 export function listDriveItems(
   gs: GoogleStore,
   userEmail: string,
   options: DriveListOptions,
 ): { files: GoogleDriveItem[]; nextPageToken?: string } {
-  let items = gs.driveItems.findBy("user_email", userEmail);
+  let items = listedDriveItems(gs, userEmail);
   const parsed = parseDriveQuery(options.q ?? null);
 
   if (parsed.parentId) {
@@ -124,7 +121,7 @@ export function updateDriveItemRecord(
   );
 }
 
-export function formatDriveItemResource(item: GoogleDriveItem) {
+export function formatDriveItemResource(item: GoogleDriveItem, shared = false) {
   return {
     kind: "drive#file",
     id: item.google_id,
@@ -136,6 +133,7 @@ export function formatDriveItemResource(item: GoogleDriveItem) {
     modifiedTime: item.updated_at,
     size: item.size != null ? String(item.size) : undefined,
     trashed: item.trashed || undefined,
+    shared: shared || undefined,
   };
 }
 

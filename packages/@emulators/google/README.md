@@ -75,6 +75,13 @@ npm install @emulators/google
 - `PATCH /drive/v3/files/:fileId` — update file metadata
 - `PUT /drive/v3/files/:fileId` — update file content
 - `POST /upload/drive/v3/files` — upload file
+- `GET /drive/v3/files/:fileId/permissions` — list permissions
+- `POST /drive/v3/files/:fileId/permissions` — share a file
+- `GET /drive/v3/files/:fileId/permissions/:permissionId` — get permission
+- `PATCH /drive/v3/files/:fileId/permissions/:permissionId` — change a permission's role
+- `DELETE /drive/v3/files/:fileId/permissions/:permissionId` — remove permission
+
+A file is its owner's until shared: `permissions` grant `reader`, `commenter`, or `writer` to a user, a group, a domain, or anyone with the link, a folder's permissions apply to the items in it, and a permission's ID is the same for its grantee on every file. Users reach a shared file by ID, and it appears in their file list when shared with them by address; writers can edit and share it. Group membership, ownership transfer, expiration times, and notification emails are not modeled.
 
 ### Directory
 - `GET /discovery/v1/apis/admin/directory_v1/rest`, `GET /$discovery/rest?version=directory_v1` — Directory API discovery document

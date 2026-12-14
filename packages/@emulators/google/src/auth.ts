@@ -17,6 +17,15 @@ const gmailInsert = [mail, ...googleScopes("gmail.modify", "gmail.insert")];
 const gmailLabels = [mail, ...googleScopes("gmail.modify", "gmail.labels")];
 const gmailSettingsRead = [mail, ...googleScopes("gmail.readonly", "gmail.modify", "gmail.settings.basic")];
 const driveRead = googleScopes("drive", "drive.readonly", "drive.file", "drive.metadata", "drive.metadata.readonly");
+const drivePermissionRead = googleScopes(
+  "drive",
+  "drive.file",
+  "drive.meet.readonly",
+  "drive.metadata",
+  "drive.metadata.readonly",
+  "drive.photos.readonly",
+  "drive.readonly",
+);
 const driveContent = googleScopes("drive", "drive.readonly", "drive.file");
 const calendarRead = googleScopes(
   "calendar",
@@ -38,6 +47,11 @@ const routeScopes: Record<string, string[]> = {
   "POST /drive/v3/files": googleScopes("drive", "drive.file"),
   "PATCH /drive/v3/files/:fileId": googleScopes("drive", "drive.file", "drive.metadata"),
   "PUT /drive/v3/files/:fileId": googleScopes("drive", "drive.file", "drive.metadata"),
+  "GET /drive/v3/files/:fileId/permissions": drivePermissionRead,
+  "GET /drive/v3/files/:fileId/permissions/:permissionId": drivePermissionRead,
+  "POST /drive/v3/files/:fileId/permissions": googleScopes("drive", "drive.file"),
+  "PATCH /drive/v3/files/:fileId/permissions/:permissionId": googleScopes("drive", "drive.file"),
+  "DELETE /drive/v3/files/:fileId/permissions/:permissionId": googleScopes("drive", "drive.file"),
   "GET /calendar/v3/users/:userId/calendarList": googleScopes(
     "calendar",
     "calendar.readonly",
