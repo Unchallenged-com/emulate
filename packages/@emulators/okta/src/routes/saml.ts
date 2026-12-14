@@ -12,7 +12,7 @@ import {
   renderFormPostPage,
   renderUserButton,
 } from "@emulators/core";
-import type { OktaApp } from "../entities.js";
+import type { OktaApp, OktaSession, OktaUser } from "../entities.js";
 import { SAML_2_0_SIGN_ON_MODE, userDisplayName } from "../helpers.js";
 import { findAppByRef, findUserByRef, oktaError, requireManagementAuth } from "../route-helpers.js";
 import { resolveAttributeStatements } from "../saml-attributes.js";
@@ -24,7 +24,9 @@ import {
 } from "../saml-constants.js";
 import { getSamlSigningMaterial } from "../saml-crypto.js";
 import { buildMetadataXml, buildSamlResponse, signAssertion, signResponse } from "../saml-xml.js";
+import { cookieSession, openSession, touchSession } from "../sessions.js";
 import { getOktaStore } from "../store.js";
+import { appTarget, appUserTarget, recordLogEvent, userEntity } from "../system-log.js";
 
 const SERVICE_LABEL = "Okta";
 
@@ -85,18 +87,24 @@ function samlIssuer(app: OktaApp): string {
   return `http://www.okta.com/${app.external_key ?? ""}`;
 }
 
-/** Returns the AuthnRequest ID, or null when the request cannot be decoded. */
-function parseAuthnRequestId(samlRequest: string, deflated: boolean): string | null {
+/** Returns the AuthnRequest's ID and ForceAuthn, or null when the request cannot be decoded. */
+function parseAuthnRequest(samlRequest: string, deflated: boolean): { id: string; forceAuthn: boolean } | null {
   try {
     const decoded = Buffer.from(samlRequest, "base64");
     const xml = (deflated ? inflateRawSync(decoded) : decoded).toString("utf-8");
     const doc = new DOMParser({ onError: () => undefined }).parseFromString(xml, "text/xml");
     const root = doc.documentElement;
     if (!root || root.localName !== "AuthnRequest") return null;
-    return root.getAttribute("ID") ?? "";
+    return { id: root.getAttribute("ID") ?? "", forceAuthn: root.getAttribute("ForceAuthn") === "true" };
   } catch {
     return null;
   }
+}
+
+// "Set to true to prompt users for their credentials when a SAML request has the ForceAuthn attribute set to true."
+function honorsForceAuthn(app: OktaApp): boolean {
+  const signOn = app.settings.signOn;
+  return Boolean(signOn && typeof signOn === "object" && (signOn as Record<string, unknown>).honorForceAuthn === true);
 }
 
 export function samlRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void {
@@ -142,23 +150,137 @@ export function samlRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     return metadataResponse(c, appEntity);
   });
 
+  // Answers a signed-in user: a new session after the sign-in page records user.session.start first, a reused one is
+  // touched; an assigned user's sign-in to the app is recorded as user.authentication.sso.
+  const respondWithAssertion = async (
+    c: Context<AppEnv>,
+    samlApp: OktaApp,
+    user: OktaUser,
+    inResponseTo: string,
+    relayState: string,
+    session: OktaSession,
+    newSession: boolean,
+  ): Promise<Response> => {
+    const sessionId = session.session_id;
+    if (newSession) {
+      recordLogEvent(store, c, {
+        eventType: "user.session.start",
+        actor: userEntity(user),
+        target: [appTarget(samlApp)],
+        externalSessionId: sessionId,
+        rootSessionId: sessionId,
+      });
+    } else {
+      touchSession(store, session);
+    }
+
+    const assigned = oktaStore.appAssignments
+      .findBy("app_okta_id", samlApp.okta_id)
+      .some((assignment) => assignment.user_okta_id === user.okta_id);
+    if (!assigned) {
+      recordLogEvent(store, c, {
+        eventType: "app.generic.unauth_app_access_attempt",
+        actor: userEntity(user),
+        target: [appTarget(samlApp)],
+        externalSessionId: sessionId,
+        rootSessionId: sessionId,
+        outcome: { result: "FAILURE" },
+        severity: "WARN",
+      });
+      return c.html(
+        renderErrorPage(
+          "App Not Assigned",
+          `Sorry, you cannot access ${samlApp.label} because you are not assigned this app in Okta.`,
+          SERVICE_LABEL,
+        ),
+        403,
+      );
+    }
+
+    const settings = resolveSignOnSettings(samlApp);
+    if (!settings.ssoAcsUrl) {
+      return c.html(
+        renderErrorPage("SAML app not configured", "The app has no single sign-on URL (ssoAcsUrl).", SERVICE_LABEL),
+        400,
+      );
+    }
+
+    const groups = oktaStore.groupMemberships
+      .findBy("user_okta_id", user.okta_id)
+      .map((membership) => oktaStore.groups.findOneBy("okta_id", membership.group_okta_id))
+      .filter((group): group is NonNullable<typeof group> => Boolean(group));
+
+    const now = Date.now();
+    const assertionId = `id${randomBytes(16).toString("hex")}`;
+    let xml = buildSamlResponse({
+      responseId: `id${randomBytes(16).toString("hex")}`,
+      assertionId,
+      issuer: samlIssuer(samlApp),
+      destination: settings.destination,
+      recipient: settings.recipient,
+      audience: settings.audience,
+      nameId: user.login,
+      nameIdFormat: settings.subjectNameIdFormat,
+      inResponseTo: inResponseTo || null,
+      issueInstant: new Date(now).toISOString(),
+      notBefore: new Date(now - ASSERTION_VALIDITY_MS).toISOString(),
+      notOnOrAfter: new Date(now + ASSERTION_VALIDITY_MS).toISOString(),
+      authnContextClassRef: settings.authnContextClassRef,
+      attributes: resolveAttributeStatements(settings.attributeStatements, user, groups),
+    });
+
+    const { privateKeyPem, certBase64 } = await getSamlSigningMaterial(store);
+    const signing = {
+      privateKeyPem,
+      certBase64,
+      signatureAlgorithm: settings.signatureAlgorithm,
+      digestAlgorithm: settings.digestAlgorithm,
+    };
+    if (settings.assertionSigned) xml = signAssertion(xml, signing);
+    if (settings.responseSigned) xml = signResponse(xml, signing);
+
+    const fields: Record<string, string> = { SAMLResponse: Buffer.from(xml).toString("base64") };
+    if (relayState) fields.RelayState = relayState;
+
+    recordLogEvent(store, c, {
+      eventType: "user.authentication.sso",
+      actor: userEntity(user),
+      target: [appTarget(samlApp, { signOnModeType: SAML_2_0_SIGN_ON_MODE }), appUserTarget(user)],
+      externalSessionId: sessionId,
+      rootSessionId: sessionId,
+    });
+
+    debug("okta.saml", `[assertion] for ${user.login} app=${samlApp.okta_id} acs=${settings.ssoAcsUrl}`);
+
+    return c.html(renderFormPostPage(settings.ssoAcsUrl, fields, SERVICE_LABEL));
+  };
+
   const renderPicker = (
     c: Context<AppEnv>,
     samlApp: OktaApp,
     samlRequest: string,
     relayState: string,
     deflated: boolean,
-  ): Response => {
+  ): Response | Promise<Response> => {
     let requestId = "";
+    let forceAuthn = false;
     if (samlRequest) {
-      const parsed = parseAuthnRequestId(samlRequest, deflated);
+      const parsed = parseAuthnRequest(samlRequest, deflated);
       if (parsed === null) {
         return c.html(
           renderErrorPage("Invalid SAMLRequest", "The SAMLRequest could not be decoded.", SERVICE_LABEL),
           400,
         );
       }
-      requestId = parsed;
+      requestId = parsed.id;
+      forceAuthn = parsed.forceAuthn;
+    }
+
+    // An existing Okta session signs the user in without the sign-in page, as on the OIDC authorize endpoint.
+    const session = forceAuthn && honorsForceAuthn(samlApp) ? undefined : cookieSession(store, c);
+    const sessionUser = session ? oktaStore.users.findOneBy("okta_id", session.user_okta_id) : undefined;
+    if (session && sessionUser?.status === "ACTIVE") {
+      return respondWithAssertion(c, samlApp, sessionUser, requestId, relayState, session, false);
     }
 
     const users = oktaStore.users.all();
@@ -228,67 +350,6 @@ export function samlRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
       );
     }
 
-    const assigned = oktaStore.appAssignments
-      .findBy("app_okta_id", samlApp.okta_id)
-      .some((assignment) => assignment.user_okta_id === user.okta_id);
-    if (!assigned) {
-      return c.html(
-        renderErrorPage(
-          "App Not Assigned",
-          `Sorry, you cannot access ${samlApp.label} because you are not assigned this app in Okta.`,
-          SERVICE_LABEL,
-        ),
-        403,
-      );
-    }
-
-    const settings = resolveSignOnSettings(samlApp);
-    if (!settings.ssoAcsUrl) {
-      return c.html(
-        renderErrorPage("SAML app not configured", "The app has no single sign-on URL (ssoAcsUrl).", SERVICE_LABEL),
-        400,
-      );
-    }
-
-    const groups = oktaStore.groupMemberships
-      .findBy("user_okta_id", user.okta_id)
-      .map((membership) => oktaStore.groups.findOneBy("okta_id", membership.group_okta_id))
-      .filter((group): group is NonNullable<typeof group> => Boolean(group));
-
-    const now = Date.now();
-    const assertionId = `id${randomBytes(16).toString("hex")}`;
-    let xml = buildSamlResponse({
-      responseId: `id${randomBytes(16).toString("hex")}`,
-      assertionId,
-      issuer: samlIssuer(samlApp),
-      destination: settings.destination,
-      recipient: settings.recipient,
-      audience: settings.audience,
-      nameId: user.login,
-      nameIdFormat: settings.subjectNameIdFormat,
-      inResponseTo: inResponseTo || null,
-      issueInstant: new Date(now).toISOString(),
-      notBefore: new Date(now - ASSERTION_VALIDITY_MS).toISOString(),
-      notOnOrAfter: new Date(now + ASSERTION_VALIDITY_MS).toISOString(),
-      authnContextClassRef: settings.authnContextClassRef,
-      attributes: resolveAttributeStatements(settings.attributeStatements, user, groups),
-    });
-
-    const { privateKeyPem, certBase64 } = await getSamlSigningMaterial(store);
-    const signing = {
-      privateKeyPem,
-      certBase64,
-      signatureAlgorithm: settings.signatureAlgorithm,
-      digestAlgorithm: settings.digestAlgorithm,
-    };
-    if (settings.assertionSigned) xml = signAssertion(xml, signing);
-    if (settings.responseSigned) xml = signResponse(xml, signing);
-
-    const fields: Record<string, string> = { SAMLResponse: Buffer.from(xml).toString("base64") };
-    if (relayState) fields.RelayState = relayState;
-
-    debug("okta.saml", `[callback] assertion for ${user.login} app=${samlApp.okta_id} acs=${settings.ssoAcsUrl}`);
-
-    return c.html(renderFormPostPage(settings.ssoAcsUrl, fields, SERVICE_LABEL));
+    return respondWithAssertion(c, samlApp, user, inResponseTo, relayState, openSession(store, c, user), true);
   });
 }

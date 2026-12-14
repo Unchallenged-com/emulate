@@ -35,6 +35,8 @@ An app with `sign_on_mode: SAML_2_0` (or `signOnMode: "SAML_2_0"` through the Ap
 
 A request with a `SAMLRequest` is a service-provider-initiated sign-in, and the response carries its `ID` as `InResponseTo`. A request without one is an IdP-initiated sign-in. The emulator shows the user picker, then auto-submits a form that posts `SAMLResponse` (and `RelayState`, unchanged, when the request had one) to `ssoAcsUrl`.
 
+Signing in on the user picker opens an Okta session, as on the OIDC sign-in page (see Sessions): a later request with the session's `idx` cookie gets its `SAMLResponse` without the picker, unless the request sets `ForceAuthn="true"` and the app's `settings.signOn.honorForceAuthn` is `true`. The System Log records `user.session.start` for a new session, then `user.authentication.sso` for each response (the app as an `AppInstance` target with `signOnModeType` `SAML_2_0`, and the user as an `AppUser`), or `app.generic.unauth_app_access_attempt` for a user who is not assigned to the app, all with the session's id.
+
 The assertion uses these `settings.signOn` fields:
 
 | Field                  | Effect                                                                                                                                                 |
@@ -225,7 +227,7 @@ Log streams (`aws_eventbridge`, `splunk_cloud_logstreaming`) are stored with Okt
 
 The emulator records what users, administrators and clients do as Okta's System Log events (LogEvent records, with Okta's event types, actor, client address, targets, outcome and transaction):
 
-- Sign-ins: `user.session.start` at the sign-in page, `user.authentication.sso` when a user signs in to an app linked to the OIDC client (its `credentials.oauthClient.client_id`), `app.generic.unauth_app_access_attempt` when that app refuses an unassigned user, and `user.session.end` at logout with an `id_token_hint` the emulator issued.
+- Sign-ins: `user.session.start` at the sign-in page, `user.authentication.sso` when a user signs in to an app linked to the OIDC client (its `credentials.oauthClient.client_id`) or to a SAML app, `app.generic.unauth_app_access_attempt` when that app refuses an unassigned user, and `user.session.end` at logout with an `id_token_hint` the emulator issued.
 - OAuth, as `app.oauth2.*` for the org server and `app.oauth2.as.*` for custom servers: `authorize.code`, `token.grant.access_token`, `token.grant.id_token` and `token.grant.refresh_token` for each token a grant issues, and `token.revoke` when a known token is revoked.
 - Users: `user.lifecycle.create`, `activate`, `deactivate`, `suspend`, `unsuspend`, `reactivate`, `delete.initiated` and `delete.completed`, `user.account.update_profile`, and `user.session.clear` when the user's sessions are revoked.
 - Groups: `group.lifecycle.create` and `delete`, `group.profile.update`, `group.user_membership.add` and `remove`.
