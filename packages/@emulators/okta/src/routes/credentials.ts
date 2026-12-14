@@ -6,7 +6,7 @@ import { boolFromQuery, nowIso } from "../helpers.js";
 import { findUserByRef, oktaError, readJsonObject, requireManagementAuth, userResponse } from "../route-helpers.js";
 import { getOktaStore } from "../store.js";
 import { recordManagementEvent, userEntity } from "../system-log.js";
-import { revokeUserOAuthTokens } from "./oauth.js";
+import { clearUserSessions } from "./sessions.js";
 
 // Password lifecycle operations of the Users API:
 // https://developer.okta.com/docs/api/openapi/okta-management/management/tag/UserLifecycle/ and
@@ -39,8 +39,9 @@ export function credentialRoutes({ app, store, baseUrl, tokenMap }: RouteContext
     // "This operation transitions the user to the RECOVERY status"; a PROVISIONED user, who has not set a password
     // yet, stays PROVISIONED.
     const updated = user.status === "PROVISIONED" ? user : setStatus(user, "RECOVERY");
-    if (boolFromQuery(c.req.query("revokeSessions"), false)) revokeUserOAuthTokens(store, user.okta_id, tokenMap);
     recordManagementEvent(store, c, auth, "user.account.reset_password", [userEntity(updated)]);
+    // "Revokes all user sessions, except for the current session": Okta sessions, not OAuth tokens.
+    if (boolFromQuery(c.req.query("revokeSessions"), false)) clearUserSessions(store, c, auth, updated, true);
 
     // sendEmail defaults to true, and the answer is then an empty object; the emulator sends no email.
     if (!boolFromQuery(c.req.query("sendEmail"), true)) {
@@ -112,8 +113,8 @@ export function credentialRoutes({ app, store, baseUrl, tokenMap }: RouteContext
       status,
       status_changed_at: status === user.status ? user.status_changed_at : now,
     });
-    if (body.revokeSessions === true) revokeUserOAuthTokens(store, user.okta_id, tokenMap);
     recordManagementEvent(store, c, auth, "user.account.update_password", [userEntity(user)]);
+    if (body.revokeSessions === true) clearUserSessions(store, c, auth, user, true);
     return c.json(credentialsResponse());
   });
 }
