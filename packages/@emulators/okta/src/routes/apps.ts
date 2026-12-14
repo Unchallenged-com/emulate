@@ -155,6 +155,20 @@ export function appRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void
     return c.json(appResponse(baseUrl, updated));
   });
 
+  // "Assigns an app to an app sign-in policy ... this operation replaces that assignment"; the sign-in applies its rules.
+  // No System Log event is recorded: the shape of Okta's `policy.mapping.create` has no source yet.
+  app.put("/api/v1/apps/:appId/policies/:policyId", (c) => {
+    const auth = requireManagementAuth(c, tokenMap);
+    if (auth instanceof Response) return auth;
+    const appEntity = findAppByRef(oktaStore, c.req.param("appId"));
+    if (!appEntity) return oktaError(c, 404, "E0000007", "Not found: app");
+    const policy = oktaStore.policies.findOneBy("policy_id", c.req.param("policyId"));
+    if (!policy || policy.type !== "ACCESS_POLICY") return oktaError(c, 404, "E0000007", "Not found: policy");
+
+    oktaStore.apps.update(appEntity.id, { access_policy_id: policy.policy_id });
+    return c.body(null, 204);
+  });
+
   app.get("/api/v1/apps/:appId", (c) => {
     const auth = requireManagementAuth(c, tokenMap);
     if (auth instanceof Response) return auth;

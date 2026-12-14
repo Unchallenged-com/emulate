@@ -20,6 +20,8 @@ export interface OktaUser extends Entity {
   password_changed_at: string | null;
   /** The user's Okta password, as a salted scrypt hash; absent when the user has none. */
   password_hash?: string | null;
+  /** Wrong passwords given at sign-in since the user was last locked out, which the lockout counts. */
+  failed_password_attempts?: number;
   transitioning_to_status: OktaUserStatus | null;
   login: string;
   email: string;
@@ -49,6 +51,8 @@ export interface OktaApp extends Entity {
   sign_on_mode: string;
   settings: Record<string, unknown>;
   credentials: Record<string, unknown>;
+  /** The app sign-in policy (`ACCESS_POLICY`) assigned to the app; absent, the default "Any two factors" applies. */
+  access_policy_id?: string | null;
 }
 
 export interface OktaOAuthClient extends Entity {
@@ -108,6 +112,8 @@ export interface OktaSession extends Entity {
   last_activity_at: string;
   /** When the user last authenticated in this session. */
   authenticated_at: string;
+  /** The authentication methods verified in this session, as the Sessions API's `amr` lists them. */
+  amr?: string[];
 }
 
 /** A policy; its type-specific `conditions` and `settings` are kept as given. */

@@ -24,6 +24,7 @@ import { hashPassword } from "./credentials.js";
 import { sessionRoutes } from "./routes/sessions.js";
 import { policyRoutes } from "./routes/policies.js";
 import { zoneRoutes } from "./routes/zones.js";
+import { signInRoutes } from "./routes/sign-in.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { userRoutes } from "./routes/users.js";
 import { oktaError } from "./route-helpers.js";
@@ -325,6 +326,7 @@ export const oktaPlugin: ServicePlugin = {
 
     const ctx: RouteContext = { app, store, webhooks, baseUrl, tokenMap };
     oauthRoutes(ctx);
+    signInRoutes(ctx);
     userRoutes(ctx);
     groupRoutes(ctx);
     appRoutes(ctx);

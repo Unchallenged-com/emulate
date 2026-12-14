@@ -151,6 +151,9 @@ export function appResponse(baseUrl: string, app: OktaApp): Record<string, unkno
       self: {
         href: `${baseUrl}/api/v1/apps/${encodeURIComponent(app.okta_id)}`,
       },
+      ...(app.access_policy_id
+        ? { accessPolicy: { href: `${baseUrl}/api/v1/policies/${encodeURIComponent(app.access_policy_id)}` } }
+        : {}),
     },
   };
 }

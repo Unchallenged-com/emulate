@@ -37,13 +37,23 @@ export function isSessionActive(session: OktaSession): boolean {
   return Date.parse(sessionExpiresAt(session)) > Date.now();
 }
 
-export function openSession(store: Store, c: Context<AppEnv>, user: OktaUser): OktaSession {
+/**
+ * Opens a session for a signed-in user. A sign-in that checked credentials passes the session id its System Log events
+ * already carry and the methods it verified.
+ */
+export function openSession(
+  store: Store,
+  c: Context<AppEnv>,
+  user: OktaUser,
+  signIn?: { sessionId: string; amr: string[] },
+): OktaSession {
   const sessions = getOktaStore(store).sessions;
   const inserted = sessions.insert({
-    session_id: sessionId("idx"),
+    session_id: signIn?.sessionId ?? sessionId("idx"),
     user_okta_id: user.okta_id,
     last_activity_at: "",
     authenticated_at: "",
+    ...(signIn ? { amr: signIn.amr } : {}),
   });
   // The store dates the entry itself; the sign-in and the first use are that same instant.
   const session =
@@ -74,6 +84,14 @@ export function cookieSession(store: Store, c: Context<AppEnv>): OktaSession | u
   return session;
 }
 
+/** Records a factor verified in an existing session, a step-up: its methods grow and its authentication is now. */
+export function addSessionMethods(store: Store, session: OktaSession, amr: string[]): OktaSession {
+  const now = new Date().toISOString();
+  return (
+    getOktaStore(store).sessions.update(session.id, { amr, authenticated_at: now, last_activity_at: now }) ?? session
+  );
+}
+
 /** Records the session's use, which moves its idle expiry. */
 export function touchSession(store: Store, session: OktaSession): OktaSession {
   return getOktaStore(store).sessions.update(session.id, { last_activity_at: new Date().toISOString() }) ?? session;
@@ -95,7 +113,7 @@ export function userSessions(store: Store, userOktaId: string): OktaSession[] {
 
 export function sessionResponse(store: Store, baseUrl: string, session: OktaSession, user: OktaUser) {
   return {
-    amr: ["pwd"],
+    amr: session.amr ?? ["pwd"],
     createdAt: session.created_at,
     expiresAt: sessionExpiresAt(session),
     id: session.session_id,
