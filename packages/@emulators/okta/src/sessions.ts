@@ -38,13 +38,17 @@ export function isSessionActive(session: OktaSession): boolean {
 }
 
 export function openSession(store: Store, c: Context<AppEnv>, user: OktaUser): OktaSession {
-  const now = new Date().toISOString();
-  const session = getOktaStore(store).sessions.insert({
+  const sessions = getOktaStore(store).sessions;
+  const inserted = sessions.insert({
     session_id: sessionId("idx"),
     user_okta_id: user.okta_id,
-    last_activity_at: now,
-    authenticated_at: now,
+    last_activity_at: "",
+    authenticated_at: "",
   });
+  // The store dates the entry itself; the sign-in and the first use are that same instant.
+  const session =
+    sessions.update(inserted.id, { last_activity_at: inserted.created_at, authenticated_at: inserted.created_at }) ??
+    inserted;
   // HttpOnly, Secure and SameSite=None, as Okta sets its session cookies.
   c.header("Set-Cookie", `${SESSION_COOKIE}=${session.session_id}; Path=/; HttpOnly; Secure; SameSite=None`, {
     append: true,

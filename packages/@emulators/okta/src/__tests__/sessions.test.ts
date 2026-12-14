@@ -140,6 +140,16 @@ describe("Okta sessions", () => {
     });
   });
 
+  it("dates a new session's creation, password verification and expiry from the same instant", async () => {
+    const { app } = createTestApp();
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const id = sessionIdOf(await signIn(app));
+      const session = (await (await app.request(`${base}/api/v1/sessions/${id}`, { headers: admin })).json()) as any;
+      expect(session.lastPasswordVerification).toBe(session.createdAt);
+      expect(Date.parse(session.expiresAt) - Date.parse(session.createdAt)).toBe(120 * 60 * 1000);
+    }
+  });
+
   it("expires a session after its idle time", async () => {
     const { app, store } = createTestApp();
     const cookie = await signIn(app);
