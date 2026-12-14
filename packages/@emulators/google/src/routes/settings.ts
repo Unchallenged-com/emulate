@@ -20,12 +20,14 @@ import {
   formatDelegate,
   formatForwardingAddress,
   getAutoForwarding,
+  isInAccountDomain,
   isSameOrganizationUser,
   isVerifiedForwardingAddress,
   listDelegates,
   listForwardingAddresses,
   setAutoForwarding,
 } from "../gmail-forwarding.js";
+import { recordForwardingOutOfDomain } from "../reports.js";
 import { getRecord, getString, getStringArray, parseGoogleBody, requireGmailUser } from "../route-helpers.js";
 import { getGoogleStore } from "../store.js";
 
@@ -185,6 +187,13 @@ export function settingsRoutes({ app, store }: RouteContext): void {
     }
 
     const entry = findForwardingAddress(gs, authEmail, address)!;
+    const before = getAutoForwarding(gs, authEmail);
+    if (
+      !isInAccountDomain(gs, authEmail, entry.forwarding_email) &&
+      !(before?.enabled && before.email_address === entry.forwarding_email)
+    ) {
+      recordForwardingOutOfDomain(c, store, authEmail, entry.forwarding_email);
+    }
     return c.json(
       formatAutoForwarding(
         setAutoForwarding(gs, authEmail, {

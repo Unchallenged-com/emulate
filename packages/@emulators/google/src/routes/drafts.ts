@@ -22,7 +22,7 @@ import {
   parseMessageInputFromBody,
   requireGmailUser,
 } from "../route-helpers.js";
-import { MailEvent, recordGmailEvent } from "../reports.js";
+import { MailEvent, recordAutoForwardedMessages, recordGmailEvent } from "../reports.js";
 import { getGoogleStore } from "../store.js";
 import { relaySentMessage } from "../smtp-relay.js";
 
@@ -68,7 +68,8 @@ export function draftRoutes({ app, store }: RouteContext): void {
       return googleApiError(c, 404, "Requested entity was not found.", "notFound", "NOT_FOUND");
     }
     recordGmailEvent(c, store, message, MailEvent.sent);
-    const { outside, raw, forwarded } = deliverSentMessage(gs, message);
+    const { outside, raw, forwarded, autoForwarded } = deliverSentMessage(gs, message);
+    recordAutoForwardedMessages(c, store, autoForwarded);
     if (raw) {
       relaySentMessage(store, message, outside, raw);
       for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);

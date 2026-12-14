@@ -724,12 +724,18 @@ export interface OutsideForward {
 export function deliverSentMessage(
   gs: GoogleStore,
   message: GoogleMessage,
-): { outside: string[]; raw: string | null; forwarded: OutsideForward[] } {
+): {
+  outside: string[];
+  raw: string | null;
+  forwarded: OutsideForward[];
+  autoForwarded: Array<{ message: GoogleMessage; address: string }>;
+} {
   const sender = message.user_email.toLowerCase();
   const users = new Map(gs.users.all().map((user) => [user.email.toLowerCase(), user.email]));
   const raw = message.raw ? removeBccHeader(message.raw) : null;
   const others: string[] = [];
   const forwarded: OutsideForward[] = [];
+  const autoForwarded: Array<{ message: GoogleMessage; address: string }> = [];
 
   for (const address of parseAddressList([message.to, message.cc, message.bcc])) {
     const recipient = users.get(address);
@@ -764,9 +770,11 @@ export function deliverSentMessage(
       }
     }
     if (outside.length > 0) forwarded.push({ message: received, recipients: outside });
+    const auto = targets.find((target) => target.auto);
+    if (auto) autoForwarded.push({ message: received, address: auto.address });
   }
 
-  return { outside: others, raw, forwarded };
+  return { outside: others, raw, forwarded, autoForwarded };
 }
 
 /** The addresses of RFC 5322 address lists (`Name <a@example.com>, b@example.com`), lowercased, each once. */

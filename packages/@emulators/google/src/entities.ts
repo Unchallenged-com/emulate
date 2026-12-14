@@ -55,7 +55,7 @@ export interface GoogleActivityEvent {
 
 /** An audit record the Reports API serves (`activities.list`). */
 export interface GoogleActivity extends Entity {
-  application_name: "admin" | "gmail" | "login" | "token";
+  application_name: "admin" | "gmail" | "login" | "token" | "user_accounts";
   time: string;
   unique_qualifier: string;
   actor_email: string;

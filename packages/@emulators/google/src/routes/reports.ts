@@ -16,7 +16,7 @@ import { getGoogleStore } from "../store.js";
 const PREFIX = "/admin/reports/v1";
 
 // The applications activities.list accepts, from the `applicationName` pattern of the discovery document. The emulator
-// records `admin`, `login` and `token`; the others answer an empty report.
+// records `admin`, `gmail`, `login`, `token` and `user_accounts`; the others answer an empty report.
 const APPLICATIONS = new Set([
   "access_evaluation",
   "access_transparency",

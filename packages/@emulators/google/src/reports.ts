@@ -153,6 +153,7 @@ export function recordAdminActivity(c: Context, store: Store, events: GoogleActi
 export const MailEvent = {
   sent: 1,
   markedUnread: 8,
+  autoForwarded: 11,
   movedToInbox: 12,
   movedToTrash: 13,
   removedFromTrash: 14,
@@ -189,11 +190,19 @@ const mailboxes = (header: string | null) =>
  * (third-party parser test records). Only what the emulator knows is filled: no connection, spam or policy
  * information, `action_type`, `message_set`, or the destinations' `service` and `selector`.
  */
-export function recordGmailEvent(c: Context, store: Store, message: GoogleMessage, mailEventType: number): void {
+export function recordGmailEvent(
+  c: Context,
+  store: Store,
+  message: GoogleMessage,
+  mailEventType: number,
+  destinationAddresses?: string[],
+): void {
   const user = getGoogleStore(store).users.findOneBy("email", message.user_email);
   if (!inAccount(user)) return;
   const from = mailbox(message.from);
-  const destinations = [...mailboxes(message.to), ...mailboxes(message.cc), ...mailboxes(message.bcc)];
+  const destinations = destinationAddresses
+    ? destinationAddresses.map((address) => ({ address }))
+    : [...mailboxes(message.to), ...mailboxes(message.cc), ...mailboxes(message.bcc)];
   const attachments = getGoogleStore(store)
     .attachments.findBy("message_gmail_id", message.gmail_id)
     .filter((attachment) => attachment.user_email === message.user_email);
@@ -232,6 +241,36 @@ export function recordGmailEvent(c: Context, store: Store, message: GoogleMessag
   ]);
 }
 
+/**
+ * "Message autoforwarded with a Gmail account forwarding setting" (`mail_event_type` 11), in the mailbox of the user
+ * whose auto-forwarding sent it, with the forwarding address as its destination.
+ */
+export function recordAutoForwardedMessages(
+  c: Context,
+  store: Store,
+  forwards: Array<{ message: GoogleMessage; address: string }>,
+): void {
+  for (const { message, address } of forwards) recordGmailEvent(c, store, message, MailEvent.autoForwarded, [address]);
+}
+
+/**
+ * The User Accounts application's `email_forwarding_out_of_domain` (type `email_forwarding_change`), "{actor} has
+ * enabled out of domain email forwarding to {email_forwarding_destination_address}"
+ * (https://developers.google.com/workspace/admin/reports/v1/appendix/activity/user-accounts), with the user as actor and
+ * caller type `USER`, as a recorded activity of 2026 shows (third-party parser test record).
+ */
+export function recordForwardingOutOfDomain(c: Context, store: Store, userEmail: string, address: string): void {
+  const user = getGoogleStore(store).users.findOneBy("email", userEmail);
+  if (!inAccount(user)) return;
+  record(c, store, "user_accounts", user, [
+    {
+      type: "email_forwarding_change",
+      name: "email_forwarding_out_of_domain",
+      parameters: [param("email_forwarding_destination_address", address)],
+    },
+  ]);
+}
+
 /** The Gmail log events of a label change: moved to Inbox, archived, or marked unread. */
 export function recordGmailLabelEvents(c: Context, store: Store, before: string[], message: GoogleMessage): void {
   const added = (label: string) => !before.includes(label) && message.label_ids.includes(label);
@@ -254,8 +293,9 @@ export function activityResource(store: Store, activity: GoogleActivity): Record
       customerId: getCustomerId(store),
     },
     actor: {
-      // Captured responses carry a caller type on Admin activities; third-party parser test records, on Gmail ones too.
-      ...(activity.application_name === "admin" || activity.application_name === "gmail" ? { callerType: "USER" } : {}),
+      // Captured responses carry a caller type on Admin activities; third-party parser test records, on Gmail and User
+      // Accounts ones too.
+      ...(["admin", "gmail", "user_accounts"].includes(activity.application_name) ? { callerType: "USER" } : {}),
       email: activity.actor_email,
       profileId: activity.actor_profile_id,
       ...(activity.actor_oauth_client_id

@@ -21,7 +21,7 @@ import {
   untrashLabelIds,
 } from "../helpers.js";
 import { getStringArray, parseGoogleBody, parseMessageInputFromBody, requireGmailUser } from "../route-helpers.js";
-import { MailEvent, recordGmailEvent, recordGmailLabelEvents } from "../reports.js";
+import { MailEvent, recordAutoForwardedMessages, recordGmailEvent, recordGmailLabelEvents } from "../reports.js";
 import { getGoogleStore } from "../store.js";
 import { relaySentMessage } from "../smtp-relay.js";
 
@@ -75,7 +75,8 @@ export function messageRoutes({ app, store }: RouteContext): void {
       });
       if (mode === "send") {
         recordGmailEvent(c, store, message, MailEvent.sent);
-        const { outside, raw, forwarded } = deliverSentMessage(gs, message);
+        const { outside, raw, forwarded, autoForwarded } = deliverSentMessage(gs, message);
+        recordAutoForwardedMessages(c, store, autoForwarded);
         if (raw) {
           relaySentMessage(store, message, outside, raw);
           for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);
