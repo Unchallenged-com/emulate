@@ -10,6 +10,9 @@ import type {
   OktaLogEventEntry,
   OktaFactor,
   OktaSession,
+  OktaPolicy,
+  OktaPolicyRule,
+  OktaNetworkZone,
 } from "./entities.js";
 
 export interface OktaStore {
@@ -23,6 +26,9 @@ export interface OktaStore {
   logEvents: Collection<OktaLogEventEntry>;
   factors: Collection<OktaFactor>;
   sessions: Collection<OktaSession>;
+  policies: Collection<OktaPolicy>;
+  policyRules: Collection<OktaPolicyRule>;
+  zones: Collection<OktaNetworkZone>;
 }
 
 export function getOktaStore(store: Store): OktaStore {
@@ -40,5 +46,8 @@ export function getOktaStore(store: Store): OktaStore {
     logEvents: store.collection<OktaLogEventEntry>("okta.log_events", ["uuid"]),
     factors: store.collection<OktaFactor>("okta.factors", ["factor_id", "user_okta_id"]),
     sessions: store.collection<OktaSession>("okta.sessions", ["session_id", "user_okta_id"]),
+    policies: store.collection<OktaPolicy>("okta.policies", ["policy_id", "type"]),
+    policyRules: store.collection<OktaPolicyRule>("okta.policy_rules", ["rule_id", "policy_id"]),
+    zones: store.collection<OktaNetworkZone>("okta.zones", ["zone_id", "name"]),
   };
 }

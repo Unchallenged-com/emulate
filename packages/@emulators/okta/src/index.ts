@@ -22,6 +22,8 @@ import { factorRoutes } from "./routes/factors.js";
 import { credentialRoutes } from "./routes/credentials.js";
 import { hashPassword } from "./credentials.js";
 import { sessionRoutes } from "./routes/sessions.js";
+import { policyRoutes } from "./routes/policies.js";
+import { zoneRoutes } from "./routes/zones.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { userRoutes } from "./routes/users.js";
 import { oktaError } from "./route-helpers.js";
@@ -331,6 +333,8 @@ export const oktaPlugin: ServicePlugin = {
     factorRoutes(ctx);
     credentialRoutes(ctx);
     sessionRoutes(ctx);
+    policyRoutes(ctx);
+    zoneRoutes(ctx);
   },
   seed(store: Store, baseUrl: string): void {
     seedDefaults(store, baseUrl);
