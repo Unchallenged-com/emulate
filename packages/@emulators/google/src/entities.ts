@@ -246,3 +246,15 @@ export interface GoogleDriveItem extends Entity {
   trashed: boolean;
   data: string | null;
 }
+
+export interface GoogleDrivePermission extends Entity {
+  file_google_id: string;
+  /** The owner of the item, which with its ID identifies it. */
+  file_owner_email: string;
+  permission_id: string;
+  type: "user" | "group" | "domain" | "anyone";
+  role: "reader" | "commenter" | "writer";
+  email_address: string | null;
+  domain: string | null;
+  allow_file_discovery: boolean | null;
+}

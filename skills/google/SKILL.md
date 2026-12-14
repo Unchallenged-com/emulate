@@ -613,7 +613,21 @@ curl -X PATCH "http://localhost:4002/drive/v3/files/drv_readme?addParents=folder
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "README-updated.md"}'
+
+# Share a file with a user
+curl -X POST http://localhost:4002/drive/v3/files/drv_readme/permissions \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "user", "role": "reader", "emailAddress": "colleague@example.com"}'
+
+# List and remove permissions
+curl http://localhost:4002/drive/v3/files/drv_readme/permissions \
+  -H "Authorization: Bearer $TOKEN"
+curl -X DELETE http://localhost:4002/drive/v3/files/drv_readme/permissions/permission_id \
+  -H "Authorization: Bearer $TOKEN"
 ```
+
+A file is its owner's until shared: `permissions` grant `reader`, `commenter`, or `writer` to a user, a group, a domain, or anyone with the link, a folder's permissions apply to the items in it, and a permission's ID is the same for its grantee on every file. Users reach a shared file by ID, and it appears in their file list when shared with them by address; writers can edit and share it. Group membership, ownership transfer, expiration times, and notification emails are not modeled.
 
 ## Google Admin SDK Directory API
 
