@@ -1,7 +1,14 @@
 import type { AppEnv, Context, RouteContext, Store } from "@emulators/core";
-import type { OktaSession } from "../entities.js";
+import type { OktaSession, OktaUser } from "../entities.js";
 import { oktaError, requireManagementAuth } from "../route-helpers.js";
-import { endSession, isSessionActive, sessionResponse, touchSession } from "../sessions.js";
+import {
+  cookieSession,
+  endSession,
+  isSessionActive,
+  sessionResponse,
+  touchSession,
+  userSessions,
+} from "../sessions.js";
 import { getOktaStore } from "../store.js";
 import { recordManagementEvent, userEntity } from "../system-log.js";
 
@@ -15,6 +22,25 @@ export function revokeSession(store: Store, c: Context<AppEnv>, auth: { login: s
   const user = getOktaStore(store).users.findOneBy("okta_id", session.user_okta_id);
   endSession(store, session);
   if (user) recordManagementEvent(store, c, auth, "user.session.end", [userEntity(user)]);
+}
+
+/**
+ * Ends every session of the user, one user.session.end each, then records user.session.clear: what Okta writes when
+ * an administrator revokes a user's sessions or deactivates the user. With `keepCurrent`, the session the request is
+ * made in stays open when it is the user's own, as the password operations' `revokeSessions` documents.
+ */
+export function clearUserSessions(
+  store: Store,
+  c: Context<AppEnv>,
+  auth: { login: string },
+  user: OktaUser,
+  keepCurrent = false,
+): void {
+  const current = keepCurrent ? cookieSession(store, c) : undefined;
+  for (const session of userSessions(store, user.okta_id)) {
+    if (session.session_id !== current?.session_id) revokeSession(store, c, auth, session);
+  }
+  recordManagementEvent(store, c, auth, "user.session.clear", [userEntity(user)]);
 }
 
 export function sessionRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void {
