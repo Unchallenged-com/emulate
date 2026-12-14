@@ -1081,6 +1081,9 @@ Calendar watch channels push changes to a local callback. `POST /calendar/v3/cal
 - `GET /discovery/v1/apis/calendar/v3/rest` — public Calendar v3 REST discovery document
 - `GET /calendar/v3/users/:userId/calendarList`, `GET /calendar/v3/calendars/:calendarId/events`, `GET /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events`, `PATCH /calendar/v3/calendars/:calendarId/events/:eventId`, `PUT /calendar/v3/calendars/:calendarId/events/:eventId`, `DELETE /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events/watch`, `POST /calendar/v3/channels/stop`, `POST /calendar/v3/freeBusy`
 - `GET /drive/v3/files`, `GET /drive/v3/files/:fileId`, `POST /drive/v3/files`, `PATCH /drive/v3/files/:fileId`, `PUT /drive/v3/files/:fileId`, `POST /upload/drive/v3/files`
+- `GET /drive/v3/files/:fileId/permissions`, `POST /drive/v3/files/:fileId/permissions`, `GET /drive/v3/files/:fileId/permissions/:permissionId`, `PATCH /drive/v3/files/:fileId/permissions/:permissionId`, `DELETE /drive/v3/files/:fileId/permissions/:permissionId`
+
+A file is its owner's until shared: `permissions` grant `reader`, `commenter`, or `writer` to a user, a group, a domain, or anyone with the link, a folder's permissions apply to the items in it, and a permission's ID is the same for its grantee on every file. Users reach a shared file by ID, and it appears in their file list when shared with them by address; writers can edit and share it. Group membership, ownership transfer, expiration times, and notification emails are not modeled.
 
 ## Slack API
 
