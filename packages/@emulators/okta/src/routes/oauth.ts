@@ -16,15 +16,7 @@ import {
 } from "@emulators/core";
 import type { OktaApp, OktaOAuthClient, OktaSession, OktaUser } from "../entities.js";
 import { clearSessionCookie, cookieSession, endSession, openSession, touchSession } from "../sessions.js";
-import {
-  consumeSessionToken,
-  evaluateSignOn,
-  recordSessionEvaluation,
-  registerSignInCompletion,
-  sessionSatisfies,
-  startTransaction,
-  totpFactors,
-} from "../sign-in.js";
+import { consumeSessionToken, registerSignInCompletion, signOnWithSession, startTransaction } from "../sign-in.js";
 import { renderChallengePage, renderSignInPage } from "./sign-in.js";
 import {
   DEFAULT_AUDIENCE,
@@ -661,32 +653,19 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       if (!sessionUser.password_hash) {
         return completeAuthorization(c, authServerId, sessionUser, request, session, "reused");
       }
-      // A user who signs in with a password has the sign-in policies applied to the session too: it may be too old
-      // for the app's rule, or lack the second factor the rule asks for.
-      const decision = evaluateSignOn(store, linkedApp, sessionUser);
-      const satisfied = sessionSatisfies(decision, session);
-      if (decision.access === "DENY") {
-        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "DENY");
+      const signOn = signOnWithSession(store, c, session, linkedApp, sessionUser, {
+        completion,
+        mayPrompt: !prompts.includes("none"),
+      });
+      if (signOn.kind === "deny") {
         return c.html(
           renderErrorPage("Access denied", "The sign-in policy does not allow this sign-in.", SERVICE_LABEL),
           403,
         );
       }
-      if (satisfied === "yes") {
-        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "ALLOW");
+      if (signOn.kind === "allow")
         return completeAuthorization(c, authServerId, sessionUser, request, session, "reused");
-      }
-      const factors = totpFactors(store, sessionUser);
-      if (satisfied === "step-up" && !prompts.includes("none") && factors.length > 0) {
-        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "CHALLENGE");
-        const transaction = startTransaction(store, {
-          api: "idx",
-          completion,
-          appOktaId: linkedApp?.okta_id ?? null,
-          stepUpSession: session,
-        });
-        return c.html(renderChallengePage(transaction, factors));
-      }
+      if (signOn.kind === "challenge") return c.html(renderChallengePage(signOn.transaction, signOn.factors));
     }
     if (prompts.includes("none")) {
       const denial: Record<string, string> = {

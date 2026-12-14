@@ -176,7 +176,7 @@ function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser) {
 }
 
 /** Identity Engine evaluates both the global session policy and the app sign-in policy. */
-export function evaluateSignOn(store: Store, app: OktaApp | undefined, user: OktaUser): SignOnDecision {
+function evaluateSignOn(store: Store, app: OktaApp | undefined, user: OktaUser): SignOnDecision {
   const global = globalSessionRule(store, user);
   const appRule = appSignInRule(store, app, user);
   return {
@@ -188,7 +188,7 @@ export function evaluateSignOn(store: Store, app: OktaApp | undefined, user: Okt
 }
 
 /** Whether a session's sign-in still satisfies the decision: recent enough, with enough factors. */
-export function sessionSatisfies(decision: SignOnDecision, session: OktaSession): "yes" | "stale" | "step-up" {
+function sessionSatisfies(decision: SignOnDecision, session: OktaSession): "yes" | "stale" | "step-up" {
   if (
     decision.reauthenticateMs !== null &&
     Date.now() - Date.parse(session.authenticated_at) > decision.reauthenticateMs
@@ -625,8 +625,51 @@ export function factorStep(
   return { kind: "authenticated", user };
 }
 
+export type SessionSignOn =
+  | { kind: "allow" }
+  | { kind: "deny" }
+  | { kind: "challenge"; transaction: SignInTransaction; factors: OktaFactor[] }
+  | { kind: "sign-in" };
+
+/**
+ * Applies the sign-in policies to the session of a user who signs in with a password, when a protocol request reuses
+ * it: the session may be too old for the app's rule, or lack the second factor the rule asks for, which a challenge
+ * adds when the request allows a prompt.
+ */
+export function signOnWithSession(
+  store: Store,
+  c: Context<AppEnv>,
+  session: OktaSession,
+  app: OktaApp | undefined,
+  user: OktaUser,
+  request: { completion: SignInTransaction["completion"]; mayPrompt: boolean },
+): SessionSignOn {
+  const decision = evaluateSignOn(store, app, user);
+  if (decision.access === "DENY") {
+    recordSessionEvaluation(store, c, session, app, user, decision, "DENY");
+    return { kind: "deny" };
+  }
+  const satisfied = sessionSatisfies(decision, session);
+  if (satisfied === "yes") {
+    recordSessionEvaluation(store, c, session, app, user, decision, "ALLOW");
+    return { kind: "allow" };
+  }
+  const factors = totpFactors(store, user);
+  if (satisfied === "step-up" && request.mayPrompt && factors.length > 0) {
+    recordSessionEvaluation(store, c, session, app, user, decision, "CHALLENGE");
+    const transaction = startTransaction(store, {
+      api: "idx",
+      completion: request.completion,
+      appOktaId: app?.okta_id ?? null,
+      stepUpSession: session,
+    });
+    return { kind: "challenge", transaction, factors };
+  }
+  return { kind: "sign-in" };
+}
+
 /** Records the policy decision of a request that reuses a session, as Okta records it at the authorize endpoint. */
-export function recordSessionEvaluation(
+function recordSessionEvaluation(
   store: Store,
   c: Context<AppEnv>,
   session: OktaSession,

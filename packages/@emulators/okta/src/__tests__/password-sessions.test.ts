@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { Hono, Store, WebhookDispatcher, authMiddleware } from "@emulators/core";
 import type { TokenMap } from "@emulators/core";
+import { totpCode } from "../credentials.js";
 import { oktaPlugin, seedFromConfig } from "../index.js";
 
 const base = "http://localhost:4000";
 const redirectUri = "http://localhost:3000/callback";
 const client = { client_id: "portal", client_secret: "portal-secret" };
 const admin = { Authorization: "SSWS admin-token" };
+const form = { "Content-Type": "application/x-www-form-urlencoded" };
+const SECRETS: Record<string, string> = { "00u_alice": "JBSWY3DPEHPK3PXP", "00u_bob": "KRSXG5CTMVRXEZLU" };
 
 function createTestApp() {
   const tokenMap: TokenMap = new Map([["admin-token", { login: "ada@example.com", id: 1, scopes: ["okta.*"] }]]);
@@ -21,17 +24,36 @@ function createTestApp() {
       { okta_id: "00u_alice", login: "alice@example.com", password: "Old-pass-1" },
       { okta_id: "00u_bob", login: "bob@example.com", password: "Old-pass-1" },
     ],
+    factors: Object.entries(SECRETS).map(([user, secret]) => ({
+      okta_id: `ost${user}`,
+      user_okta_id: user,
+      provider: "GOOGLE",
+      shared_secret: secret,
+    })),
     oauth_clients: [{ ...client, name: "Portal", redirect_uris: [redirectUri], auth_server_id: "default" }],
   });
   return app;
 }
 
-/** Signs the user in on the sign-in page and returns the session cookie and the access token. */
-async function signIn(app: Hono<any>, userRef: string): Promise<{ cookie: string; access: string }> {
-  const callback = await app.request(`${base}/oauth2/default/v1/authorize/callback`, {
+/** Signs the user in with the password and TOTP code and returns the session cookie and the access token. */
+async function signIn(
+  app: Hono<any>,
+  userRef: string,
+  password = "Old-pass-1",
+): Promise<{ cookie: string; access: string }> {
+  const query = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirectUri, scope: "openid" });
+  const page = await (await app.request(`${base}/oauth2/default/v1/authorize?${query}`)).text();
+  const stateHandle = /name="stateHandle" value="([^"]*)"/.exec(page)![1]!;
+  const identifier = userRef === "00u_alice" ? "alice@example.com" : "bob@example.com";
+  await app.request(`${base}/idp/idx/identify`, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ user_ref: userRef, client_id: client.client_id, redirect_uri: redirectUri }),
+    headers: form,
+    body: new URLSearchParams({ stateHandle, identifier, "credentials.passcode": password }),
+  });
+  const callback = await app.request(`${base}/idp/idx/challenge/answer`, {
+    method: "POST",
+    headers: form,
+    body: new URLSearchParams({ stateHandle, "credentials.passcode": totpCode(SECRETS[userRef]!) }),
   });
   const cookie = (callback.headers.get("set-cookie") ?? "").split(";")[0]!;
   const code = new URL(callback.headers.get("location") ?? "").searchParams.get("code") ?? "";
@@ -113,7 +135,7 @@ describe("Okta password changes with revokeSessions", () => {
     expect(await sessionOpen(app, current.cookie)).toBe(true);
     expect(await sessionOpen(app, other.cookie)).toBe(false);
 
-    const again = await signIn(app, "00u_alice");
+    const again = await signIn(app, "00u_alice", "New-pass-2");
     expect((await resetPassword(app, "00u_alice", "&revokeSessions=true", again.cookie)).status).toBe(200);
     expect(await sessionOpen(app, again.cookie)).toBe(true);
     expect(await sessionOpen(app, current.cookie)).toBe(false);
