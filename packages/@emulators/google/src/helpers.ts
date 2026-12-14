@@ -9,6 +9,7 @@ import type {
   GoogleMessage,
   GoogleSendAs,
 } from "./entities.js";
+import { forwardingTargets, receivedLabelIds } from "./gmail-forwarding.js";
 import type { GoogleStore } from "./store.js";
 
 export type GmailMessageFormat = "full" | "metadata" | "minimal" | "raw";
@@ -707,17 +708,28 @@ export function sendDraftMessage(gs: GoogleStore, draft: GoogleDraft): GoogleMes
   return sent;
 }
 
+/** A copy of a received message forwarded outside the emulator, from the mailbox of the user who forwards it. */
+export interface OutsideForward {
+  message: GoogleMessage;
+  recipients: string[];
+}
+
 /**
  * Delivers a sent message the way `users.messages.send` documents it: "Sends the specified message to the recipients
  * in the To, Cc, and Bcc headers." Each recipient who is a user of the emulator gets a copy in their own mailbox,
- * labeled `INBOX` and `UNREAD` like a received message, without the `Bcc` header. Returns the recipients who are not
- * users of the emulator, and the message as they should receive it.
+ * labeled `INBOX` and `UNREAD` like a received message, without the `Bcc` header, then forwarded as their forwarding
+ * settings say. Returns the recipients who are not users of the emulator, the message as they should receive it, and
+ * the forwarded copies that leave the emulator.
  */
-export function deliverSentMessage(gs: GoogleStore, message: GoogleMessage): { outside: string[]; raw: string | null } {
+export function deliverSentMessage(
+  gs: GoogleStore,
+  message: GoogleMessage,
+): { outside: string[]; raw: string | null; forwarded: OutsideForward[] } {
   const sender = message.user_email.toLowerCase();
   const users = new Map(gs.users.all().map((user) => [user.email.toLowerCase(), user.email]));
   const raw = message.raw ? removeBccHeader(message.raw) : null;
   const others: string[] = [];
+  const forwarded: OutsideForward[] = [];
 
   for (const address of parseAddressList([message.to, message.cc, message.bcc])) {
     const recipient = users.get(address);
@@ -727,15 +739,34 @@ export function deliverSentMessage(gs: GoogleStore, message: GoogleMessage): { o
     }
     if (address === sender) continue;
 
-    createStoredMessage(gs, {
+    const targets = forwardingTargets(gs, recipient, message.from);
+    const received = createStoredMessage(gs, {
       user_email: recipient,
       raw,
       message_id: message.message_id,
-      label_ids: ["INBOX", "UNREAD"],
+      label_ids: receivedLabelIds(gs, recipient, targets),
     });
+
+    // A forward "effectively redirects the message to the address specified", "maintaining the original sender in the
+    // From field" (FilterAction.forward): the same message, which a user receives as delivered mail without forwarding
+    // it again, so that two users forwarding to each other do not loop.
+    const outside: string[] = [];
+    for (const { address: target } of targets) {
+      const user = users.get(target.toLowerCase());
+      if (!user) outside.push(target);
+      else if (user.toLowerCase() !== sender) {
+        createStoredMessage(gs, {
+          user_email: user,
+          raw,
+          message_id: message.message_id,
+          label_ids: ["INBOX", "UNREAD"],
+        });
+      }
+    }
+    if (outside.length > 0) forwarded.push({ message: received, recipients: outside });
   }
 
-  return { outside: others, raw };
+  return { outside: others, raw, forwarded };
 }
 
 /** The addresses of RFC 5322 address lists (`Name <a@example.com>, b@example.com`), lowercased, each once. */
@@ -1398,6 +1429,14 @@ function recordHistoryEvents(
       label_ids: dedupeLabelIds(event.label_ids),
     });
   }
+}
+
+/** The addresses the user's filters matching the sender forward to. */
+export function filterForwardAddresses(gs: GoogleStore, userEmail: string, from: string): string[] {
+  return gs.filters
+    .findBy("user_email", userEmail)
+    .filter((filter) => filter.forward && from && matchesFilter(filter, from))
+    .map((filter) => filter.forward!);
 }
 
 function applyFiltersToLabelIds(gs: GoogleStore, userEmail: string, from: string, labelIds: string[]): string[] {

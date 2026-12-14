@@ -1,4 +1,5 @@
 import type { GoogleAutoForwarding, GoogleDelegate, GoogleForwardingAddress } from "./entities.js";
+import { filterForwardAddresses } from "./helpers.js";
 import type { GoogleStore } from "./store.js";
 
 // Gmail's forwarding and delegation settings (https://developers.google.com/workspace/gmail/api/guides/forwarding_settings
@@ -122,4 +123,48 @@ export function createDelegate(gs: GoogleStore, userEmail: string, delegateEmail
 
 export function formatDelegate(entry: GoogleDelegate) {
   return { delegateEmail: entry.delegate_email, verificationStatus: entry.verification_status };
+}
+
+/** An address a received message is forwarded to, and whether auto-forwarding, rather than a filter, sends it there. */
+export interface ForwardingTarget {
+  address: string;
+  auto: boolean;
+}
+
+/**
+ * Where a message the user receives is forwarded: the addresses of the filters it matches, and the auto-forwarding
+ * address, which forwards "all incoming messages" (AutoForwarding.emailAddress). Only verified addresses forward, each
+ * once.
+ */
+export function forwardingTargets(gs: GoogleStore, userEmail: string, from: string): ForwardingTarget[] {
+  const settings = getAutoForwarding(gs, userEmail);
+  const candidates = [
+    ...(settings?.enabled && settings.email_address ? [{ address: settings.email_address, auto: true }] : []),
+    ...filterForwardAddresses(gs, userEmail, from).map((address) => ({ address, auto: false })),
+  ];
+  const targets = new Map<string, ForwardingTarget>();
+  for (const { address, auto } of candidates) {
+    const entry = findForwardingAddress(gs, userEmail, address);
+    if (entry?.verification_status !== "accepted" || targets.has(normalize(address))) continue;
+    targets.set(normalize(address), { address: entry.forwarding_email, auto });
+  }
+  return [...targets.values()];
+}
+
+/**
+ * The labels of a received message: "The state that a message should be left in after it has been forwarded"
+ * (AutoForwarding.disposition) when auto-forwarding forwards it; otherwise, including a filter's forward, the inbox.
+ */
+export function receivedLabelIds(gs: GoogleStore, userEmail: string, targets: ForwardingTarget[]): string[] {
+  const settings = getAutoForwarding(gs, userEmail);
+  switch (targets.some((target) => target.auto) ? settings?.disposition : "leaveInInbox") {
+    case "archive":
+      return ["UNREAD"];
+    case "trash":
+      return ["TRASH", "UNREAD"];
+    case "markRead":
+      return ["INBOX"];
+    default:
+      return ["INBOX", "UNREAD"];
+  }
 }

@@ -73,8 +73,11 @@ export function messageRoutes({ app, store }: RouteContext): void {
         label_ids: defaultLabelIds,
       });
       if (mode === "send") {
-        const { outside, raw } = deliverSentMessage(gs, message);
-        if (raw) relaySentMessage(store, message, outside, raw);
+        const { outside, raw, forwarded } = deliverSentMessage(gs, message);
+        if (raw) {
+          relaySentMessage(store, message, outside, raw);
+          for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);
+        }
       }
 
       return c.json(formatMessageResource(gs, message, "full"));
