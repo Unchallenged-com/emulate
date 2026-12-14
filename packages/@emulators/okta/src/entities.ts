@@ -99,3 +99,13 @@ export interface OktaFactor extends Entity {
   /** The TOTP shared secret, base32. */
   shared_secret: string;
 }
+
+/** An Okta session, opened by a sign-in. */
+export interface OktaSession extends Entity {
+  session_id: string;
+  user_okta_id: string;
+  /** The last use of the session, which its idle expiry follows. */
+  last_activity_at: string;
+  /** When the user last authenticated in this session. */
+  authenticated_at: string;
+}
