@@ -15,6 +15,7 @@ const gmailCompose = [mail, ...googleScopes("gmail.modify", "gmail.compose")];
 const gmailInsert = [mail, ...googleScopes("gmail.modify", "gmail.insert")];
 const gmailLabels = [mail, ...googleScopes("gmail.modify", "gmail.labels")];
 const gmailSettingsRead = [mail, ...googleScopes("gmail.readonly", "gmail.modify", "gmail.settings.basic")];
+const gmailSettingsSharing = googleScopes("gmail.settings.sharing");
 const driveRead = googleScopes("drive", "drive.readonly", "drive.file", "drive.metadata", "drive.metadata.readonly");
 const driveContent = googleScopes("drive", "drive.readonly", "drive.file");
 const calendarRead = googleScopes(
@@ -94,9 +95,19 @@ const routeScopes: Record<string, string[]> = {
   "POST /gmail/v1/users/:userId/watch": gmailRead,
   "POST /gmail/v1/users/:userId/stop": gmailRead,
   "GET /gmail/v1/users/:userId/settings/filters": gmailSettingsRead,
+  "GET /gmail/v1/users/:userId/settings/filters/:id": gmailSettingsRead,
   "POST /gmail/v1/users/:userId/settings/filters": googleScopes("gmail.settings.basic"),
   "DELETE /gmail/v1/users/:userId/settings/filters/:id": googleScopes("gmail.settings.basic"),
   "GET /gmail/v1/users/:userId/settings/forwardingAddresses": gmailSettingsRead,
+  "GET /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail": gmailSettingsRead,
+  "POST /gmail/v1/users/:userId/settings/forwardingAddresses": gmailSettingsSharing,
+  "DELETE /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail": gmailSettingsSharing,
+  "GET /gmail/v1/users/:userId/settings/autoForwarding": gmailSettingsRead,
+  "PUT /gmail/v1/users/:userId/settings/autoForwarding": gmailSettingsSharing,
+  "GET /gmail/v1/users/:userId/settings/delegates": gmailSettingsRead,
+  "GET /gmail/v1/users/:userId/settings/delegates/:delegateEmail": gmailSettingsRead,
+  "POST /gmail/v1/users/:userId/settings/delegates": gmailSettingsSharing,
+  "DELETE /gmail/v1/users/:userId/settings/delegates/:delegateEmail": gmailSettingsSharing,
   "GET /gmail/v1/users/:userId/settings/sendAs": gmailSettingsRead,
 };
 

@@ -374,6 +374,9 @@ google:
       name: Docs
       mime_type: application/vnd.google-apps.folder
       parent_ids: [root]
+  forwarding_addresses:
+    - user_email: testuser@example.com
+      forwarding_email: archive@example.org
 
 slack:
   team:
@@ -1076,8 +1079,13 @@ Calendar watch channels push changes to a local callback. `POST /calendar/v3/cal
 - `GET /gmail/v1/users/:userId/threads` and `GET /gmail/v1/users/:userId/threads/:id`
 - `GET /gmail/v1/users/:userId/labels`, `POST /gmail/v1/users/:userId/labels`, `PATCH /gmail/v1/users/:userId/labels/:id`, `DELETE /gmail/v1/users/:userId/labels/:id`
 - `GET /gmail/v1/users/:userId/history`, `POST /gmail/v1/users/:userId/watch`, `POST /gmail/v1/users/:userId/stop`
-- `GET /gmail/v1/users/:userId/settings/filters`, `POST /gmail/v1/users/:userId/settings/filters`, `DELETE /gmail/v1/users/:userId/settings/filters/:id`
-- `GET /gmail/v1/users/:userId/settings/forwardingAddresses`, `GET /gmail/v1/users/:userId/settings/sendAs`
+- `GET /gmail/v1/users/:userId/settings/filters`, `POST /gmail/v1/users/:userId/settings/filters`, `GET /gmail/v1/users/:userId/settings/filters/:id`, `DELETE /gmail/v1/users/:userId/settings/filters/:id`
+- `GET /gmail/v1/users/:userId/settings/forwardingAddresses`, `POST /gmail/v1/users/:userId/settings/forwardingAddresses`, `GET /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail`, `DELETE /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail`
+- `GET /gmail/v1/users/:userId/settings/autoForwarding`, `PUT /gmail/v1/users/:userId/settings/autoForwarding`
+- `GET /gmail/v1/users/:userId/settings/delegates`, `POST /gmail/v1/users/:userId/settings/delegates`, `GET /gmail/v1/users/:userId/settings/delegates/:delegateEmail`, `DELETE /gmail/v1/users/:userId/settings/delegates/:delegateEmail`
+- `GET /gmail/v1/users/:userId/settings/sendAs`
+
+Forwarding addresses in the user's domain or one of its subdomains are created `accepted`; any other address is `pending`, and the emulator does not model its owner's verification, so seed an address already verified with `forwarding_addresses`. Auto-forwarding and a filter's `forward` action require an `accepted` address, and a delegate must be another user with the same hosted domain.
 - `GET /discovery/v1/apis/calendar/v3/rest` — public Calendar v3 REST discovery document
 - `GET /calendar/v3/users/:userId/calendarList`, `GET /calendar/v3/calendars/:calendarId/events`, `GET /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events`, `PATCH /calendar/v3/calendars/:calendarId/events/:eventId`, `PUT /calendar/v3/calendars/:calendarId/events/:eventId`, `DELETE /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events/watch`, `POST /calendar/v3/channels/stop`, `POST /calendar/v3/freeBusy`
 - `GET /drive/v3/files`, `GET /drive/v3/files/:fileId`, `POST /drive/v3/files`, `PATCH /drive/v3/files/:fileId`, `PUT /drive/v3/files/:fileId`, `POST /upload/drive/v3/files`

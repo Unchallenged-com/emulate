@@ -56,9 +56,21 @@ npm install @emulators/google
 - `POST /gmail/v1/users/:userId/stop` — stop push notifications
 - `GET /gmail/v1/users/:userId/settings/filters` — list filters
 - `POST /gmail/v1/users/:userId/settings/filters` — create filter
+- `GET /gmail/v1/users/:userId/settings/filters/:id` — get filter
 - `DELETE /gmail/v1/users/:userId/settings/filters/:id` — delete filter
 - `GET /gmail/v1/users/:userId/settings/forwardingAddresses` — list forwarding addresses
+- `POST /gmail/v1/users/:userId/settings/forwardingAddresses` — create forwarding address
+- `GET /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail` — get forwarding address
+- `DELETE /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail` — delete forwarding address
+- `GET /gmail/v1/users/:userId/settings/autoForwarding` — get auto-forwarding
+- `PUT /gmail/v1/users/:userId/settings/autoForwarding` — update auto-forwarding
+- `GET /gmail/v1/users/:userId/settings/delegates` — list delegates
+- `POST /gmail/v1/users/:userId/settings/delegates` — add delegate
+- `GET /gmail/v1/users/:userId/settings/delegates/:delegateEmail` — get delegate
+- `DELETE /gmail/v1/users/:userId/settings/delegates/:delegateEmail` — remove delegate
 - `GET /gmail/v1/users/:userId/settings/sendAs` — list send-as aliases
+
+Forwarding addresses in the user's domain or one of its subdomains are created `accepted`; any other address is `pending`, and the emulator does not model its owner's verification, so seed an address already verified with `forwarding_addresses`. Auto-forwarding and a filter's `forward` action require an `accepted` address, and a delegate must be another user with the same hosted domain.
 
 ### Calendar
 
@@ -158,6 +170,9 @@ google:
       name: Docs
       mime_type: application/vnd.google-apps.folder
       parent_ids: [root]
+  forwarding_addresses:
+    - user_email: testuser@example.com
+      forwarding_email: archive@example.org
 ```
 
 ## Links

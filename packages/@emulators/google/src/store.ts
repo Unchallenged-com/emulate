@@ -8,6 +8,8 @@ import type {
   GoogleHistoryEvent,
   GoogleLabel,
   GoogleFilter,
+  GoogleAutoForwarding,
+  GoogleDelegate,
   GoogleForwardingAddress,
   GoogleSendAs,
   GoogleCalendar,
@@ -58,6 +60,8 @@ export interface GoogleStore {
   labels: Collection<GoogleLabel>;
   filters: Collection<GoogleFilter>;
   forwardingAddresses: Collection<GoogleForwardingAddress>;
+  autoForwarding: Collection<GoogleAutoForwarding>;
+  delegates: Collection<GoogleDelegate>;
   sendAs: Collection<GoogleSendAs>;
   calendars: Collection<GoogleCalendar>;
   calendarEvents: Collection<GoogleCalendarEvent>;
@@ -83,6 +87,8 @@ export function getGoogleStore(store: Store): GoogleStore {
       "user_email",
       "forwarding_email",
     ]),
+    autoForwarding: store.collection<GoogleAutoForwarding>("google.auto_forwarding", ["user_email"]),
+    delegates: store.collection<GoogleDelegate>("google.delegates", ["user_email", "delegate_email"]),
     sendAs: store.collection<GoogleSendAs>("google.send_as", ["user_email", "send_as_email"]),
     calendars: store.collection<GoogleCalendar>("google.calendars", ["google_id", "user_email"]),
     calendarEvents: store.collection<GoogleCalendarEvent>("google.calendar_events", [
