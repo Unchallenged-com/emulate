@@ -34,8 +34,8 @@ export interface LogEvent {
   };
   device: null;
   authenticationContext: {
-    authenticationProvider: null;
-    credentialProvider: null;
+    authenticationProvider: string | null;
+    credentialProvider: string | null;
     credentialType: null;
     issuer: null;
     interface: null;
@@ -55,7 +55,7 @@ export interface LogEvent {
   uuid: string;
   version: "0";
   request: { ipChain: Array<{ ip: string; geographicalContext: null; version: "V4" | "V6"; source: null }> };
-  target: LogTarget[];
+  target: LogTarget[] | null;
 }
 
 // Display messages and legacy event types. Where a captured record shows them they are taken from it; otherwise the
@@ -143,6 +143,13 @@ const EVENT_TYPES = {
     legacy: "system.log_stream.lifecycle.delete",
   },
   "user.session.end": { displayMessage: "User logout from Okta", legacy: "core.user_auth.logout_success" },
+  "user.authentication.auth_via_mfa": {
+    displayMessage: "Authentication of user via MFA",
+    legacy: "core.user.factor.attempt_success",
+  },
+  "user.authentication.verify": { displayMessage: "Verify user identity", legacy: null },
+  "policy.evaluate_sign_on": { displayMessage: "Evaluation of sign-on policy", legacy: null },
+  "user.account.lock": { displayMessage: "Max sign in attempts exceeded", legacy: "core.user_auth.account_locked" },
   "app.generic.unauth_app_access_attempt": {
     displayMessage: "User attempted unauthorized access to app",
     legacy: "app.generic.unauth_app_access_attempt",
@@ -239,15 +246,21 @@ export type LogEventType = keyof typeof EVENT_TYPES;
 export interface LogEventInput {
   eventType: LogEventType;
   actor: LogActor;
-  target?: LogTarget[];
+  /** `null` for the events whose records carry no target, such as `user.account.lock`. */
+  target?: LogTarget[] | null;
   /** The OAuth client making the request, for OAuth requests. */
   clientId?: string | null;
   externalSessionId?: string | null;
   rootSessionId?: string;
   debugData?: Record<string, unknown>;
   transactionDetail?: Record<string, unknown>;
-  outcome?: { result: "SUCCESS" | "FAILURE"; reason?: string | null };
+  outcome?: { result: "SUCCESS" | "FAILURE" | "ALLOW" | "CHALLENGE" | "DENY"; reason?: string | null };
   severity?: LogEvent["severity"];
+  /** The legacy type of a failure, which differs from the success's (`core.user_auth.login_failed`). */
+  legacyEventType?: string | null;
+  /** Factor verifications name the provider that checked the factor and the one that holds the credential. */
+  authenticationProvider?: string;
+  credentialProvider?: string;
 }
 
 // One id per request: the events a request writes share their transaction and request ids.
@@ -330,8 +343,8 @@ export function recordLogEvent(store: Store, c: Context<AppEnv> | null, input: L
   const transactionDetail: Record<string, unknown> = { ...input.transactionDetail };
 
   const authenticationContext: LogEvent["authenticationContext"] = {
-    authenticationProvider: null,
-    credentialProvider: null,
+    authenticationProvider: input.authenticationProvider ?? null,
+    credentialProvider: input.credentialProvider ?? null,
     credentialType: null,
     issuer: null,
     interface: null,
@@ -363,14 +376,17 @@ export function recordLogEvent(store: Store, c: Context<AppEnv> | null, input: L
         ? { requestId, requestUri: url.pathname, url: `${url.pathname}${url.search}`, ...input.debugData }
         : { requestId, ...input.debugData },
     },
-    legacyEventType: legacyOf(known.legacy, input.outcome?.result ?? "SUCCESS"),
+    legacyEventType:
+      input.legacyEventType !== undefined
+        ? input.legacyEventType
+        : legacyOf(known.legacy, input.outcome?.result ?? "SUCCESS"),
     transaction: { type: c ? "WEB" : "JOB", id: requestId, detail: transactionDetail },
     uuid: randomUUID(),
     version: "0",
     request: {
       ipChain: ip ? [{ ip, geographicalContext: null, version: ip.includes(":") ? "V6" : "V4", source: null }] : [],
     },
-    target: input.target ?? [],
+    target: input.target === null ? null : (input.target ?? []),
   };
 
   getOktaStore(store).logEvents.insert({ uuid: event.uuid, published: event.published, event });

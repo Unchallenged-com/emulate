@@ -31,6 +31,7 @@ import { policyRoutes } from "./routes/policies.js";
 import { zoneRoutes } from "./routes/zones.js";
 import { eventHookRoutes } from "./routes/event-hooks.js";
 import { logStreamRoutes } from "./routes/log-streams.js";
+import { signInRoutes } from "./routes/sign-in.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { samlRoutes } from "./routes/saml.js";
 import { userRoutes } from "./routes/users.js";
@@ -394,6 +395,7 @@ export const oktaPlugin: ServicePlugin = {
 
     const ctx: RouteContext = { app, store, webhooks, baseUrl, tokenMap };
     oauthRoutes(ctx);
+    signInRoutes(ctx);
     userRoutes(ctx);
     groupRoutes(ctx);
     appRoutes(ctx);

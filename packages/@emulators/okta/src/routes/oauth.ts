@@ -17,6 +17,16 @@ import {
 import type { OktaApp, OktaOAuthClient, OktaSession, OktaUser } from "../entities.js";
 import { clearSessionCookie, cookieSession, endSession, openSession, touchSession } from "../sessions.js";
 import {
+  consumeSessionToken,
+  evaluateSignOn,
+  recordSessionEvaluation,
+  registerSignInCompletion,
+  sessionSatisfies,
+  startTransaction,
+  totpFactors,
+} from "../sign-in.js";
+import { renderChallengePage, renderSignInPage } from "./sign-in.js";
+import {
   DEFAULT_AUDIENCE,
   DEFAULT_AUTH_SERVER_ID,
   ORG_AUTH_SERVER_ID,
@@ -626,23 +636,57 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       clientName = client.name;
     }
 
+    const request = { redirectUri, scope, state, nonce, clientId, responseMode, codeChallenge, codeChallengeMethod };
+    const linkedApp = findLinkedApp(oktaStore, clientId);
+    const completion = { kind: "oauth", request: { ...request, authServerId } };
+
     // An existing Okta session signs the user in silently, unless the client asks to prompt (prompt=login) or the last
-    // authentication is older than max_age; prompt=none without one is refused with login_required.
+    // authentication is older than max_age; prompt=none without one is refused with login_required. A session token
+    // from the Authentication API opens the session it was issued for: "The sessionToken parameter serves as the
+    // primary credentials."
     const prompts = (c.req.query("prompt") ?? "").split(/\s+/).filter(Boolean);
     const maxAge = Number.parseInt(c.req.query("max_age") ?? "", 10);
-    const session = prompts.includes("login") ? undefined : cookieSession(store, c);
+    let session: OktaSession | undefined;
+    const sessionToken = consumeSessionToken(store, c.req.query("sessionToken") ?? "");
+    const tokenUser = sessionToken && oktaStore.users.findOneBy("okta_id", sessionToken.userOktaId);
+    if (sessionToken && tokenUser) {
+      session = openSession(store, c, tokenUser, { sessionId: sessionToken.sessionId, amr: sessionToken.amr });
+    } else if (!prompts.includes("login")) {
+      session = cookieSession(store, c);
+    }
     const sessionUser = session ? oktaStore.users.findOneBy("okta_id", session.user_okta_id) : undefined;
     const fresh =
       session && (Number.isNaN(maxAge) || Date.now() - Date.parse(session.authenticated_at) <= maxAge * 1000);
     if (session && sessionUser && sessionUser.status === "ACTIVE" && fresh) {
-      return completeAuthorization(
-        c,
-        authServerId,
-        sessionUser,
-        { redirectUri, scope, state, nonce, clientId, responseMode, codeChallenge, codeChallengeMethod },
-        session,
-        false,
-      );
+      if (!sessionUser.password_hash) {
+        return completeAuthorization(c, authServerId, sessionUser, request, session, "reused");
+      }
+      // A user who signs in with a password has the sign-in policies applied to the session too: it may be too old
+      // for the app's rule, or lack the second factor the rule asks for.
+      const decision = evaluateSignOn(store, linkedApp, sessionUser);
+      const satisfied = sessionSatisfies(decision, session);
+      if (decision.access === "DENY") {
+        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "DENY");
+        return c.html(
+          renderErrorPage("Access denied", "The sign-in policy does not allow this sign-in.", SERVICE_LABEL),
+          403,
+        );
+      }
+      if (satisfied === "yes") {
+        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "ALLOW");
+        return completeAuthorization(c, authServerId, sessionUser, request, session, "reused");
+      }
+      const factors = totpFactors(store, sessionUser);
+      if (satisfied === "step-up" && !prompts.includes("none") && factors.length > 0) {
+        recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "CHALLENGE");
+        const transaction = startTransaction(store, {
+          api: "idx",
+          completion,
+          appOktaId: linkedApp?.okta_id ?? null,
+          stepUpSession: session,
+        });
+        return c.html(renderChallengePage(transaction, factors));
+      }
     }
     if (prompts.includes("none")) {
       const denial: Record<string, string> = {
@@ -656,7 +700,9 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       return c.redirect(denialUrl.toString(), 302);
     }
 
-    const users = oktaStore.users.all();
+    // Users who have a password sign in with it; the others keep the account picker.
+    const allUsers = oktaStore.users.all();
+    const users = allUsers.filter((user) => !user.password_hash);
     const callbackPath = `${buildOAuthBasePath(authServerId)}/authorize/callback`;
     const buttons = users
       .map((user) =>
@@ -686,6 +732,11 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       ? `Sign in to <strong>${escapeHtml(clientName)}</strong> with your Okta account.`
       : "Choose a seeded user to continue.";
 
+    if (allUsers.some((user) => user.password_hash)) {
+      const transaction = startTransaction(store, { api: "idx", completion, appOktaId: linkedApp?.okta_id ?? null });
+      return c.html(renderSignInPage(transaction, subtitle, buttons));
+    }
+
     return c.html(
       renderCardPage(
         "Sign in with Okta",
@@ -710,15 +761,16 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     codeChallengeMethod: string;
   };
 
-  // Issues the authorization code of a signed-in user: on a new session after the sign-in page, or silently on the
-  // session of the request's cookie.
+  // Issues the authorization code of a signed-in user: on a new session after the account picker ("picker") or the
+  // sign-in pages, whose steps recorded the sign-in ("signed-in"), or silently on the session of the request
+  // ("reused").
   const completeAuthorization = (
     c: Context<AppEnv>,
     authServerId: string,
     user: OktaUser,
     request: AuthorizationRequest,
     session: OktaSession,
-    newSession: boolean,
+    mode: "picker" | "signed-in" | "reused",
   ): Response => {
     const { redirectUri, scope, state, nonce, clientId, responseMode, codeChallenge, codeChallengeMethod } = request;
     // Okta only lets users assigned to an app sign in to it. The app is the one whose
@@ -727,7 +779,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
     // A new session is a sign-in to Okta, recorded before access to the app is decided; a reused one is not.
     const signInSession = session.session_id;
-    if (newSession) {
+    if (mode === "picker") {
       recordLogEvent(store, c, {
         eventType: "user.session.start",
         actor: userEntity(user),
@@ -735,7 +787,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
         externalSessionId: signInSession,
         rootSessionId: signInSession,
       });
-    } else {
+    } else if (mode === "reused") {
       touchSession(store, session);
     }
 
@@ -839,6 +891,14 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       return c.html(renderErrorPage("Unknown user", "The selected user is not available.", SERVICE_LABEL), 400);
     }
 
+    // The account picker signs in only the users who have no password; the others sign in with it.
+    if (user.password_hash) {
+      return c.html(
+        renderErrorPage("Password required", "The selected user signs in with a password.", SERVICE_LABEL),
+        400,
+      );
+    }
+
     // Okta only lets an ACTIVE user sign in; a suspended, deactivated, staged, or provisioned user is refused.
     if (user.status !== "ACTIVE") {
       return c.html(renderErrorPage("User not active", "The selected user cannot sign in.", SERVICE_LABEL), 400);
@@ -871,9 +931,29 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       user,
       { redirectUri, scope, state, nonce, clientId, responseMode, codeChallenge, codeChallengeMethod },
       session,
-      true,
+      "picker",
     );
   };
+
+  registerSignInCompletion(store, "oauth", (c, user, session, request) =>
+    completeAuthorization(
+      c,
+      request.authServerId ?? ORG_AUTH_SERVER_ID,
+      user,
+      {
+        redirectUri: request.redirectUri ?? "",
+        scope: request.scope ?? "",
+        state: request.state ?? "",
+        nonce: request.nonce ?? "",
+        clientId: request.clientId ?? "",
+        responseMode: request.responseMode ?? "query",
+        codeChallenge: request.codeChallenge ?? "",
+        codeChallengeMethod: request.codeChallengeMethod ?? "",
+      },
+      session,
+      "signed-in",
+    ),
+  );
 
   app.post("/oauth2/v1/authorize/callback", (c) => handleAuthorizeCallback(c, ORG_AUTH_SERVER_ID));
   app.post("/oauth2/:authServerId/v1/authorize/callback", (c) =>

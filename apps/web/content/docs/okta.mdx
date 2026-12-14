@@ -194,9 +194,21 @@ API tokens seeded with `api_tokens` (`token`, `name`, `user_okta_id`, optional `
 - `DELETE /api/v1/api-tokens/:apiTokenId` — revoke an API token
 - `DELETE /api/v1/api-tokens/current` — revoke the API token of the request
 
+## Sign-in
+
+Users seeded with a `password` sign in with it; users without one keep the account picker. The sign-in page posts the username and password to `/idp/idx/identify`, the path of Okta's hosted sign-in page, and when the sign-in policies ask for two factors a second page posts the code of the user's TOTP factor to `/idp/idx/challenge/answer`. The app sign-in policy is the `ACCESS_POLICY` assigned to the app, its first active rule whose `people` condition matches the user, or else Okta's default for new orgs, "Any two factors" (two factors, a new sign-in after 12 hours); an `OKTA_SIGN_ON` rule with `requireFactor` asks for a factor too, and a `DENY` rule refuses the sign-in. Other rule conditions (network zones, devices, risk) are not evaluated. A session signs the user in silently while it satisfies the rule, and asks only for the missing factor otherwise. The Classic Engine Authentication API answers `SUCCESS` with a `sessionToken`, or `MFA_REQUIRED` when a global session policy rule requires a factor, and `401` with `E0000004` for a wrong password, an unknown user, a locked out user (unless the password policy shows lockout failures) or a denial; the authorize endpoint's `sessionToken` and `/login/sessionCookieRedirect` exchange the token for a session. Wrong passwords lock the user out at the password policy's `lockout.maxAttempts` (10 by default) until an administrator unlocks them; `autoUnlockMinutes` is not applied. A user with no TOTP factor for a two-factor rule is refused. The session's `amr` is `["pwd"]`, or `["pwd", "otp", "mfa"]` after a TOTP code. Each step is recorded as Identity Engine records it: `user.authentication.auth_via_mfa` for the password and the code (`INVALID_CREDENTIALS` when wrong), `policy.evaluate_sign_on` (`CHALLENGE`, `ALLOW` or `DENY`, with the global session and app sign-in rules), `user.session.start` (`FAILURE` with `INVALID_CREDENTIALS` or `LOCKED_OUT` when refused), `user.authentication.verify` and `user.account.lock`; an unknown username is not recorded.
+
+- `POST /idp/idx/identify` — the username and password (`stateHandle`, `identifier`, `credentials.passcode`)
+- `POST /idp/idx/challenge/answer` — the TOTP code (`stateHandle`, `credentials.passcode`)
+- `POST /api/v1/authn` — primary authentication with `username` and `password`, or a transaction's state with `stateToken`
+- `POST /api/v1/authn/factors/:factorId/verify` — verify a TOTP factor (`stateToken`, `passCode`)
+- `POST /api/v1/authn/cancel` — cancel a transaction
+- `GET /login/sessionCookieRedirect` — exchange a session token for the session cookie (`token`, `redirectUrl`)
+- `PUT /api/v1/apps/:appId/policies/:policyId` — assign an app sign-in policy
+
 ## Policies and network zones
 
-Policies of every type and their rules are stored with their `conditions`, `settings` and `actions` as given, and network zones (`IP`, `DYNAMIC`, `DYNAMIC_V2`) with their addresses and locations. The emulator does not enforce them: sign-in and API calls are not checked against policies or zones. Changes are recorded in the System Log as `policy.lifecycle.*`, `policy.rule.*` (the policy, then the rule, as targets; app sign-in and profile enrollment policies as `RuleSetEntity` and `RuleEntity`), with the changed name, description, priority and group count in `changeDetails` on `policy.lifecycle.update`, and `zone.*` (with the zone's definition in `debugData.zoneData`).
+Policies of every type and their rules are stored with their `conditions`, `settings` and `actions` as given, and network zones (`IP`, `DYNAMIC`, `DYNAMIC_V2`) with their addresses and locations. The sign-in applies the app sign-in and global session rules and the password policy's lockout; zones and the other policies are not enforced. Changes are recorded in the System Log as `policy.lifecycle.*`, `policy.rule.*` (the policy, then the rule, as targets; app sign-in and profile enrollment policies as `RuleSetEntity` and `RuleEntity`), with the changed name, description, priority and group count in `changeDetails` on `policy.lifecycle.update`, and `zone.*` (with the zone's definition in `debugData.zoneData`).
 
 - `GET /api/v1/policies?type=:type` — list policies of a type (`status`, `q`)
 - `POST /api/v1/policies` — create a policy
@@ -227,7 +239,7 @@ Log streams (`aws_eventbridge`, `splunk_cloud_logstreaming`) are stored with Okt
 
 The emulator records what users, administrators and clients do as Okta's System Log events (LogEvent records, with Okta's event types, actor, client address, targets, outcome and transaction):
 
-- Sign-ins: `user.session.start` at the sign-in page, `user.authentication.sso` when a user signs in to an app linked to the OIDC client (its `credentials.oauthClient.client_id`) or to a SAML app, `app.generic.unauth_app_access_attempt` when that app refuses an unassigned user, and `user.session.end` at logout with an `id_token_hint` the emulator issued.
+- Sign-ins: the steps of a sign-in with a password (see Sign-in), `user.session.start` at the account picker, `user.authentication.sso` when a user signs in to an app linked to the OIDC client (its `credentials.oauthClient.client_id`) or to a SAML app, `app.generic.unauth_app_access_attempt` when that app refuses an unassigned user, and `user.session.end` at logout with an `id_token_hint` the emulator issued.
 - OAuth, as `app.oauth2.*` for the org server and `app.oauth2.as.*` for custom servers: `authorize.code`, `token.grant.access_token`, `token.grant.id_token` and `token.grant.refresh_token` for each token a grant issues, and `token.revoke` when a known token is revoked.
 - Users: `user.lifecycle.create`, `activate`, `deactivate`, `suspend`, `unsuspend`, `reactivate`, `delete.initiated` and `delete.completed`, `user.account.update_profile`, and `user.session.clear` when the user's sessions are revoked.
 - Groups: `group.lifecycle.create` and `delete`, `group.profile.update`, `group.user_membership.add` and `remove`.

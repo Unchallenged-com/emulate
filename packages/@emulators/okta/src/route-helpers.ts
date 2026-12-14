@@ -148,6 +148,9 @@ export function appResponse(baseUrl: string, app: OktaApp): Record<string, unkno
       type: "application/xml",
     };
   }
+  if (app.access_policy_id) {
+    links.accessPolicy = { href: `${baseUrl}/api/v1/policies/${encodeURIComponent(app.access_policy_id)}` };
+  }
   return {
     id: app.okta_id,
     name: app.name,

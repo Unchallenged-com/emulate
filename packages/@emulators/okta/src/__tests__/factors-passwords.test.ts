@@ -40,11 +40,11 @@ async function events(app: Hono<any>, prefix: string): Promise<any[]> {
   return (await call(app, "GET", `/api/v1/logs?filter=${encodeURIComponent(`eventType sw "${prefix}"`)}`)).body;
 }
 
-function signIn(app: Hono<any>, userRef: string) {
-  return app.request(`${base}/oauth2/v1/authorize/callback`, {
+function signIn(app: Hono<any>, username: string, password: string) {
+  return app.request(`${base}/api/v1/authn`, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ user_ref: userRef, redirect_uri: "http://localhost:3000/callback" }),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
   });
 }
 
@@ -171,14 +171,14 @@ describe("Okta password lifecycle", () => {
     expect(reset.status).toBe(200);
     expect(reset.body.resetPasswordUrl).toMatch(new RegExp(`^${base}/reset_password/`));
     expect((await call(app, "GET", "/api/v1/users/00u_bob")).body.status).toBe("RECOVERY");
-    expect((await signIn(app, "00u_bob")).status).toBe(400);
+    expect((await signIn(app, "bob@example.com", "Old-pass-1")).status).toBe(401);
 
     await call(app, "POST", "/api/v1/users/00u_bob/credentials/change_password", {
       oldPassword: { value: "Old-pass-1" },
       newPassword: { value: "New-pass-2" },
     });
     expect((await call(app, "GET", "/api/v1/users/00u_bob")).body.status).toBe("ACTIVE");
-    expect((await signIn(app, "00u_bob")).status).toBe(302);
+    expect((await signIn(app, "bob@example.com", "New-pass-2")).status).toBe(200);
 
     const [event] = await events(app, "user.account.reset_password");
     expect(event).toMatchObject({
