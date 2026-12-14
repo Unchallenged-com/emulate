@@ -10,6 +10,7 @@ import {
 } from "./helpers.js";
 import { createCalendarEventRecord, createCalendarRecord } from "./calendar-helpers.js";
 import { createDriveItemRecord } from "./drive-helpers.js";
+import { createForwardingAddress, findForwardingAddress } from "./gmail-forwarding.js";
 import { calendarRoutes } from "./routes/calendar.js";
 import { draftRoutes } from "./routes/drafts.js";
 import { driveRoutes } from "./routes/drive.js";
@@ -133,6 +134,13 @@ export interface GoogleSeedDriveItem {
   data?: string;
 }
 
+export interface GoogleSeedForwardingAddress {
+  user_email?: string;
+  forwarding_email: string;
+  /** `accepted` (the default) for an address its owner already verified, or `pending`. */
+  verification_status?: "accepted" | "pending";
+}
+
 export interface GoogleSeedConfig {
   port?: number;
   strict_scopes?: boolean;
@@ -157,6 +165,7 @@ export interface GoogleSeedConfig {
   calendar_events?: GoogleSeedCalendarEvent[];
   drive_items?: GoogleSeedDriveItem[];
   sso_profiles?: GoogleSsoProfileSeed[];
+  forwarding_addresses?: GoogleSeedForwardingAddress[];
 }
 
 function seedDefaults(store: Store, _baseUrl: string): void {
@@ -400,6 +409,12 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: GoogleSee
 
   if (config.drive_items) {
     seedDriveItems(store, config.drive_items, fallbackEmail);
+  }
+
+  for (const entry of config.forwarding_addresses ?? []) {
+    const userEmail = entry.user_email ?? fallbackEmail;
+    if (findForwardingAddress(gs, userEmail, entry.forwarding_email)) continue;
+    createForwardingAddress(gs, userEmail, entry.forwarding_email, entry.verification_status ?? "accepted");
   }
 }
 

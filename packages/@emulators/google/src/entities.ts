@@ -159,11 +159,25 @@ export interface GoogleFilter extends Entity {
   criteria_from: string | null;
   add_label_ids: string[];
   remove_label_ids: string[];
+  forward: string | null;
 }
 
 export interface GoogleForwardingAddress extends Entity {
   user_email: string;
   forwarding_email: string;
+  verification_status: string;
+}
+
+export interface GoogleAutoForwarding extends Entity {
+  user_email: string;
+  enabled: boolean;
+  email_address: string | null;
+  disposition: string | null;
+}
+
+export interface GoogleDelegate extends Entity {
+  user_email: string;
+  delegate_email: string;
   verification_status: string;
 }
 

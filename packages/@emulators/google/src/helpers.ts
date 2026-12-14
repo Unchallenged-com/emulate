@@ -4,7 +4,6 @@ import type {
   GoogleAttachment,
   GoogleDraft,
   GoogleFilter,
-  GoogleForwardingAddress,
   GoogleHistoryEvent,
   GoogleLabel,
   GoogleMessage,
@@ -53,6 +52,7 @@ export interface GoogleFilterInput {
   criteria_from?: string | null;
   add_label_ids?: string[];
   remove_label_ids?: string[];
+  forward?: string | null;
 }
 
 export const HISTORY_CHANGE_TYPES = new Set<GoogleHistoryEvent["change_type"]>([
@@ -864,7 +864,8 @@ export function findMatchingFilter(gs: GoogleStore, input: GoogleFilterInput): G
       (filter) =>
         normalizeFilterFrom(filter.criteria_from) === criteriaFrom &&
         arrayEquals(sortStrings(filter.add_label_ids), addLabelIds) &&
-        arrayEquals(sortStrings(filter.remove_label_ids), removeLabelIds),
+        arrayEquals(sortStrings(filter.remove_label_ids), removeLabelIds) &&
+        (filter.forward ?? null) === (input.forward ?? null),
     );
 }
 
@@ -875,6 +876,7 @@ export function createFilterRecord(gs: GoogleStore, input: GoogleFilterInput): G
     criteria_from: normalizeFilterFrom(input.criteria_from),
     add_label_ids: dedupeLabelIds(input.add_label_ids ?? []),
     remove_label_ids: dedupeLabelIds(input.remove_label_ids ?? []),
+    forward: input.forward ?? null,
   });
 }
 
@@ -885,20 +887,8 @@ export function formatFilterResource(filter: GoogleFilter) {
     action: {
       ...(filter.add_label_ids.length > 0 ? { addLabelIds: filter.add_label_ids } : {}),
       ...(filter.remove_label_ids.length > 0 ? { removeLabelIds: filter.remove_label_ids } : {}),
+      ...(filter.forward ? { forward: filter.forward } : {}),
     },
-  };
-}
-
-export function listForwardingAddressesForUser(gs: GoogleStore, userEmail: string): GoogleForwardingAddress[] {
-  return gs.forwardingAddresses
-    .findBy("user_email", userEmail)
-    .sort((a, b) => a.forwarding_email.localeCompare(b.forwarding_email));
-}
-
-export function formatForwardingAddressResource(entry: GoogleForwardingAddress) {
-  return {
-    forwardingEmail: entry.forwarding_email,
-    verificationStatus: entry.verification_status,
   };
 }
 
