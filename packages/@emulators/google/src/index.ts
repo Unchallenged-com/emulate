@@ -10,6 +10,7 @@ import {
 } from "./helpers.js";
 import { createCalendarEventRecord, createCalendarRecord } from "./calendar-helpers.js";
 import { createDriveItemRecord } from "./drive-helpers.js";
+import { createForwardingAddress, findForwardingAddress } from "./gmail-forwarding.js";
 import { calendarRoutes } from "./routes/calendar.js";
 import { draftRoutes } from "./routes/drafts.js";
 import { driveRoutes } from "./routes/drive.js";
@@ -23,10 +24,12 @@ import { setCustomerId } from "./directory.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { threadRoutes } from "./routes/threads.js";
 import { getGoogleStore } from "./store.js";
+import { setSmtpRelay, type GoogleSmtpRelayConfig } from "./smtp-relay.js";
 import { googleAuthMiddleware } from "./auth.js";
 
 export { getGoogleStore, type GoogleStore } from "./store.js";
 export * from "./entities.js";
+export type { GoogleSmtpRelayConfig } from "./smtp-relay.js";
 
 export interface GoogleSeedUser {
   email: string;
@@ -121,11 +124,20 @@ export interface GoogleSeedDriveItem {
   data?: string;
 }
 
+export interface GoogleSeedForwardingAddress {
+  user_email?: string;
+  forwarding_email: string;
+  /** `accepted` (the default) for an address its owner already verified, or `pending`. */
+  verification_status?: "accepted" | "pending";
+}
+
 export interface GoogleSeedConfig {
   port?: number;
   strict_scopes?: boolean;
   /** The Directory API's `customerId` of the account; generated when not set. */
   customer_id?: string;
+  /** An SMTP server that receives sent messages for recipients who are not users of the emulator. */
+  smtp_relay?: GoogleSmtpRelayConfig;
   users?: GoogleSeedUser[];
   oauth_clients?: Array<{
     client_id: string;
@@ -138,6 +150,7 @@ export interface GoogleSeedConfig {
   calendars?: GoogleSeedCalendar[];
   calendar_events?: GoogleSeedCalendarEvent[];
   drive_items?: GoogleSeedDriveItem[];
+  forwarding_addresses?: GoogleSeedForwardingAddress[];
 }
 
 function seedDefaults(store: Store, _baseUrl: string): void {
@@ -311,6 +324,9 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: GoogleSee
   if (config.customer_id) {
     setCustomerId(store, config.customer_id);
   }
+  if (config.smtp_relay) {
+    setSmtpRelay(store, config.smtp_relay);
+  }
 
   if (config.users) {
     for (const user of config.users) {
@@ -372,6 +388,12 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: GoogleSee
 
   if (config.drive_items) {
     seedDriveItems(store, config.drive_items, fallbackEmail);
+  }
+
+  for (const entry of config.forwarding_addresses ?? []) {
+    const userEmail = entry.user_email ?? fallbackEmail;
+    if (findForwardingAddress(gs, userEmail, entry.forwarding_email)) continue;
+    createForwardingAddress(gs, userEmail, entry.forwarding_email, entry.verification_status ?? "accepted");
   }
 }
 

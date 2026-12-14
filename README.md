@@ -360,6 +360,9 @@ google:
       name: Docs
       mime_type: application/vnd.google-apps.folder
       parent_ids: [root]
+  forwarding_addresses:
+    - user_email: testuser@example.com
+      forwarding_email: archive@example.org
 
 slack:
   team:
@@ -1024,6 +1027,8 @@ Google ID tokens are RS256-signed JWTs. The discovery document advertises RS256,
 
 Google authentication is permissive by default for local bearer-token workflows. Set `google.strict_scopes: true` in seed config to require emulator-issued, unexpired access tokens on Gmail, Calendar, Drive, Directory, Reports, and userinfo routes. Invalid credentials return `401 UNAUTHENTICATED`; missing method scopes return `403` with `insufficientPermissions`. Strict mode distinguishes read, write, send, settings, and metadata scopes, and userinfo includes only granted identity claims. Revoking an access or refresh token invalidates the linked access and refresh credentials. Discovery, signing keys, and the sign-in page remain public. This mode checks method scopes; resource-specific grants such as `drive.file` and Gmail add-on scopes are not modeled.
 
+Sending a message or a draft delivers a copy to each recipient in its `To`, `Cc`, and `Bcc` headers who is a user of the emulator, labeled `INBOX` and `UNREAD`, without the `Bcc` header. Set `google.smtp_relay` (`host`, optional `port` and `helo`) in seed config to hand the message to an SMTP server for the other recipients, with the sender's address as the envelope sender, the way Gmail reaches recipients outside Google; delivery happens after the API answers, and failures are only logged. A recipient whose auto-forwarding, or a filter matching the sender, names a verified address forwards the delivered copy there unchanged: into that user's mailbox, or through the relay with the recipient as the envelope sender. Auto-forwarding's `disposition` sets the labels of the recipient's own copy, and a forwarded copy is not forwarded again.
+
 - `GET /o/oauth2/v2/auth` - authorization endpoint
 - `POST /oauth2/token` - token exchange
 - `GET /oauth2/v2/userinfo` - get user info
@@ -1043,8 +1048,13 @@ Google authentication is permissive by default for local bearer-token workflows.
 - `GET /gmail/v1/users/:userId/threads` and `GET /gmail/v1/users/:userId/threads/:id`
 - `GET /gmail/v1/users/:userId/labels`, `POST /gmail/v1/users/:userId/labels`, `PATCH /gmail/v1/users/:userId/labels/:id`, `DELETE /gmail/v1/users/:userId/labels/:id`
 - `GET /gmail/v1/users/:userId/history`, `POST /gmail/v1/users/:userId/watch`, `POST /gmail/v1/users/:userId/stop`
-- `GET /gmail/v1/users/:userId/settings/filters`, `POST /gmail/v1/users/:userId/settings/filters`, `DELETE /gmail/v1/users/:userId/settings/filters/:id`
-- `GET /gmail/v1/users/:userId/settings/forwardingAddresses`, `GET /gmail/v1/users/:userId/settings/sendAs`
+- `GET /gmail/v1/users/:userId/settings/filters`, `POST /gmail/v1/users/:userId/settings/filters`, `GET /gmail/v1/users/:userId/settings/filters/:id`, `DELETE /gmail/v1/users/:userId/settings/filters/:id`
+- `GET /gmail/v1/users/:userId/settings/forwardingAddresses`, `POST /gmail/v1/users/:userId/settings/forwardingAddresses`, `GET /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail`, `DELETE /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail`
+- `GET /gmail/v1/users/:userId/settings/autoForwarding`, `PUT /gmail/v1/users/:userId/settings/autoForwarding`
+- `GET /gmail/v1/users/:userId/settings/delegates`, `POST /gmail/v1/users/:userId/settings/delegates`, `GET /gmail/v1/users/:userId/settings/delegates/:delegateEmail`, `DELETE /gmail/v1/users/:userId/settings/delegates/:delegateEmail`
+- `GET /gmail/v1/users/:userId/settings/sendAs`
+
+Forwarding addresses in the user's domain or one of its subdomains are created `accepted`; any other address is `pending`, and the emulator does not model its owner's verification, so seed an address already verified with `forwarding_addresses`. Auto-forwarding and a filter's `forward` action require an `accepted` address, and a delegate must be another user with the same hosted domain.
 - `GET /discovery/v1/apis/calendar/v3/rest` — public Calendar v3 REST discovery document
 - `GET /calendar/v3/users/:userId/calendarList`, `GET /calendar/v3/calendars/:calendarId/events`, `POST /calendar/v3/calendars/:calendarId/events`, `DELETE /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/freeBusy`
 - `GET /drive/v3/files`, `GET /drive/v3/files/:fileId`, `POST /drive/v3/files`, `PATCH /drive/v3/files/:fileId`, `PUT /drive/v3/files/:fileId`, `POST /upload/drive/v3/files`

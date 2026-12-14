@@ -178,6 +178,9 @@ google:
       mime_type: text/markdown
       parent_ids: [drv_docs]
       data: "# Hello World"
+  forwarding_addresses:
+    - user_email: testuser@gmail.com
+      forwarding_email: archive@example.org
 ```
 
 When no OAuth clients are configured, the emulator accepts any `client_id`. With clients configured, strict validation is enforced for `client_id`, `client_secret`, and `redirect_uri`.
@@ -342,6 +345,8 @@ curl http://localhost:4002/gmail/v1/users/me/messages/msg_id/attachments/att_id 
 
 Upload variants also available at `/upload/gmail/v1/users/:userId/messages`, `.../messages/send`, `.../messages/import`.
 
+Sending a message or a draft delivers a copy to each recipient in its `To`, `Cc`, and `Bcc` headers who is a user of the emulator, labeled `INBOX` and `UNREAD`, without the `Bcc` header. Set `google.smtp_relay` (`host`, optional `port` and `helo`) in seed config to hand the message to an SMTP server for the other recipients, with the sender's address as the envelope sender, the way Gmail reaches recipients outside Google; delivery happens after the API answers, and failures are only logged. A recipient whose auto-forwarding, or a filter matching the sender, names a verified address forwards the delivered copy there unchanged: into that user's mailbox, or through the relay with the recipient as the envelope sender. Auto-forwarding's `disposition` sets the labels of the recipient's own copy, and a forwarded copy is not forwarded again.
+
 ### Drafts
 
 ```bash
@@ -467,10 +472,30 @@ curl -X DELETE http://localhost:4002/gmail/v1/users/me/settings/filters/filter_i
 curl http://localhost:4002/gmail/v1/users/me/settings/forwardingAddresses \
   -H "Authorization: Bearer $TOKEN"
 
+# Create a forwarding address
+curl -X POST http://localhost:4002/gmail/v1/users/me/settings/forwardingAddresses \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"forwardingEmail": "team@example.com"}'
+
+# Forward all incoming mail to a verified address
+curl -X PUT http://localhost:4002/gmail/v1/users/me/settings/autoForwarding \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "emailAddress": "team@example.com", "disposition": "leaveInInbox"}'
+
+# Add a delegate
+curl -X POST http://localhost:4002/gmail/v1/users/me/settings/delegates \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"delegateEmail": "assistant@example.com"}'
+
 # List send-as aliases
 curl http://localhost:4002/gmail/v1/users/me/settings/sendAs \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+Forwarding addresses in the user's domain or one of its subdomains are created `accepted`; any other address is `pending`, and the emulator does not model its owner's verification, so seed an address already verified with `forwarding_addresses`. Auto-forwarding and a filter's `forward` action require an `accepted` address, and a delegate must be another user with the same hosted domain.
 
 ## Google Calendar API
 

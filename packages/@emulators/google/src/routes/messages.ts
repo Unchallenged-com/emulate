@@ -5,6 +5,7 @@ import {
   createStoredMessage,
   deleteMessage,
   dedupeLabelIds,
+  deliverSentMessage,
   findMissingLabelIds,
   formatMessageResource,
   getAttachmentById,
@@ -22,6 +23,7 @@ import {
 import { getStringArray, parseGoogleBody, parseMessageInputFromBody, requireGmailUser } from "../route-helpers.js";
 import { MailEvent, recordGmailEvent, recordGmailLabelEvents } from "../reports.js";
 import { getGoogleStore } from "../store.js";
+import { relaySentMessage } from "../smtp-relay.js";
 
 export function messageRoutes({ app, store }: RouteContext): void {
   const gs = getGoogleStore(store);
@@ -71,7 +73,14 @@ export function messageRoutes({ app, store }: RouteContext): void {
         ...messageInput,
         label_ids: defaultLabelIds,
       });
-      if (mode === "send") recordGmailEvent(c, store, message, MailEvent.sent);
+      if (mode === "send") {
+        recordGmailEvent(c, store, message, MailEvent.sent);
+        const { outside, raw, forwarded } = deliverSentMessage(gs, message);
+        if (raw) {
+          relaySentMessage(store, message, outside, raw);
+          for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);
+        }
+      }
 
       return c.json(formatMessageResource(gs, message, "full"));
     } catch {

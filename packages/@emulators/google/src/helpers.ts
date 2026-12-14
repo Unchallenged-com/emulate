@@ -4,12 +4,12 @@ import type {
   GoogleAttachment,
   GoogleDraft,
   GoogleFilter,
-  GoogleForwardingAddress,
   GoogleHistoryEvent,
   GoogleLabel,
   GoogleMessage,
   GoogleSendAs,
 } from "./entities.js";
+import { forwardingTargets, receivedLabelIds } from "./gmail-forwarding.js";
 import type { GoogleStore } from "./store.js";
 
 export type GmailMessageFormat = "full" | "metadata" | "minimal" | "raw";
@@ -53,6 +53,7 @@ export interface GoogleFilterInput {
   criteria_from?: string | null;
   add_label_ids?: string[];
   remove_label_ids?: string[];
+  forward?: string | null;
 }
 
 export const HISTORY_CHANGE_TYPES = new Set<GoogleHistoryEvent["change_type"]>([
@@ -707,6 +708,92 @@ export function sendDraftMessage(gs: GoogleStore, draft: GoogleDraft): GoogleMes
   return sent;
 }
 
+/** A copy of a received message forwarded outside the emulator, from the mailbox of the user who forwards it. */
+export interface OutsideForward {
+  message: GoogleMessage;
+  recipients: string[];
+}
+
+/**
+ * Delivers a sent message the way `users.messages.send` documents it: "Sends the specified message to the recipients
+ * in the To, Cc, and Bcc headers." Each recipient who is a user of the emulator gets a copy in their own mailbox,
+ * labeled `INBOX` and `UNREAD` like a received message, without the `Bcc` header, then forwarded as their forwarding
+ * settings say. Returns the recipients who are not users of the emulator, the message as they should receive it, and
+ * the forwarded copies that leave the emulator.
+ */
+export function deliverSentMessage(
+  gs: GoogleStore,
+  message: GoogleMessage,
+): { outside: string[]; raw: string | null; forwarded: OutsideForward[] } {
+  const sender = message.user_email.toLowerCase();
+  const users = new Map(gs.users.all().map((user) => [user.email.toLowerCase(), user.email]));
+  const raw = message.raw ? removeBccHeader(message.raw) : null;
+  const others: string[] = [];
+  const forwarded: OutsideForward[] = [];
+
+  for (const address of parseAddressList([message.to, message.cc, message.bcc])) {
+    const recipient = users.get(address);
+    if (!recipient) {
+      others.push(address);
+      continue;
+    }
+    if (address === sender) continue;
+
+    const targets = forwardingTargets(gs, recipient, message.from);
+    const received = createStoredMessage(gs, {
+      user_email: recipient,
+      raw,
+      message_id: message.message_id,
+      label_ids: receivedLabelIds(gs, recipient, targets),
+    });
+
+    // A forward "effectively redirects the message to the address specified", "maintaining the original sender in the
+    // From field" (FilterAction.forward): the same message, which a user receives as delivered mail without forwarding
+    // it again, so that two users forwarding to each other do not loop.
+    const outside: string[] = [];
+    for (const { address: target } of targets) {
+      const user = users.get(target.toLowerCase());
+      if (!user) outside.push(target);
+      else if (user.toLowerCase() !== sender) {
+        createStoredMessage(gs, {
+          user_email: user,
+          raw,
+          message_id: message.message_id,
+          label_ids: ["INBOX", "UNREAD"],
+        });
+      }
+    }
+    if (outside.length > 0) forwarded.push({ message: received, recipients: outside });
+  }
+
+  return { outside: others, raw, forwarded };
+}
+
+/** The addresses of RFC 5322 address lists (`Name <a@example.com>, b@example.com`), lowercased, each once. */
+export function parseAddressList(values: Array<string | null | undefined>): string[] {
+  const addresses = new Set<string>();
+  for (const value of values) {
+    if (!value) continue;
+    // Commas inside quoted display names or angle brackets do not separate addresses.
+    for (const entry of value.match(/(?:"(?:[^"\\]|\\.)*"|<[^>]*>|[^,"<])+/g) ?? []) {
+      const address = (entry.match(/<([^>]*)>/)?.[1] ?? entry.replace(/^[^:]*:/, "").replace(/;$/, "")).trim();
+      if (address.includes("@")) addresses.add(address.toLowerCase());
+    }
+  }
+  return [...addresses];
+}
+
+function removeBccHeader(raw: string): string {
+  const source = decodeBase64Like(raw).toString("utf8");
+  const separator = source.search(/\r?\n\r?\n/);
+  const head = separator >= 0 ? source.slice(0, separator) : source;
+  const rest = separator >= 0 ? source.slice(separator) : "";
+  // A header field continues on the lines that start with whitespace (RFC 5322, section 2.2.3).
+  const kept = head.split(/\r?\n(?![ \t])/).filter((field) => !/^bcc:/i.test(field));
+  const newline = head.includes("\r\n") ? "\r\n" : "\n";
+  return Buffer.from(kept.join(newline) + rest, "utf8").toString("base64url");
+}
+
 export function deleteDraftMessage(gs: GoogleStore, draft: GoogleDraft): boolean {
   const message = getDraftMessage(gs, draft);
   if (!message) return gs.drafts.delete(draft.id);
@@ -785,7 +872,8 @@ export function findMatchingFilter(gs: GoogleStore, input: GoogleFilterInput): G
       (filter) =>
         normalizeFilterFrom(filter.criteria_from) === criteriaFrom &&
         arrayEquals(sortStrings(filter.add_label_ids), addLabelIds) &&
-        arrayEquals(sortStrings(filter.remove_label_ids), removeLabelIds),
+        arrayEquals(sortStrings(filter.remove_label_ids), removeLabelIds) &&
+        (filter.forward ?? null) === (input.forward ?? null),
     );
 }
 
@@ -796,6 +884,7 @@ export function createFilterRecord(gs: GoogleStore, input: GoogleFilterInput): G
     criteria_from: normalizeFilterFrom(input.criteria_from),
     add_label_ids: dedupeLabelIds(input.add_label_ids ?? []),
     remove_label_ids: dedupeLabelIds(input.remove_label_ids ?? []),
+    forward: input.forward ?? null,
   });
 }
 
@@ -806,20 +895,8 @@ export function formatFilterResource(filter: GoogleFilter) {
     action: {
       ...(filter.add_label_ids.length > 0 ? { addLabelIds: filter.add_label_ids } : {}),
       ...(filter.remove_label_ids.length > 0 ? { removeLabelIds: filter.remove_label_ids } : {}),
+      ...(filter.forward ? { forward: filter.forward } : {}),
     },
-  };
-}
-
-export function listForwardingAddressesForUser(gs: GoogleStore, userEmail: string): GoogleForwardingAddress[] {
-  return gs.forwardingAddresses
-    .findBy("user_email", userEmail)
-    .sort((a, b) => a.forwarding_email.localeCompare(b.forwarding_email));
-}
-
-export function formatForwardingAddressResource(entry: GoogleForwardingAddress) {
-  return {
-    forwardingEmail: entry.forwarding_email,
-    verificationStatus: entry.verification_status,
   };
 }
 
@@ -1352,6 +1429,14 @@ function recordHistoryEvents(
       label_ids: dedupeLabelIds(event.label_ids),
     });
   }
+}
+
+/** The addresses the user's filters matching the sender forward to. */
+export function filterForwardAddresses(gs: GoogleStore, userEmail: string, from: string): string[] {
+  return gs.filters
+    .findBy("user_email", userEmail)
+    .filter((filter) => filter.forward && from && matchesFilter(filter, from))
+    .map((filter) => filter.forward!);
 }
 
 function applyFiltersToLabelIds(gs: GoogleStore, userEmail: string, from: string, labelIds: string[]): string[] {

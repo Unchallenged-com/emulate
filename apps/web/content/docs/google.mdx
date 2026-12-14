@@ -30,6 +30,8 @@ Google authentication is permissive by default for local bearer-token workflows.
 - `POST /gmail/v1/users/:userId/messages/:id/trash` - trash message
 - `POST /gmail/v1/users/:userId/messages/:id/untrash` - untrash message
 
+Sending a message or a draft delivers a copy to each recipient in its `To`, `Cc`, and `Bcc` headers who is a user of the emulator, labeled `INBOX` and `UNREAD`, without the `Bcc` header. Set `google.smtp_relay` (`host`, optional `port` and `helo`) in seed config to hand the message to an SMTP server for the other recipients, with the sender's address as the envelope sender, the way Gmail reaches recipients outside Google; delivery happens after the API answers, and failures are only logged. A recipient whose auto-forwarding, or a filter matching the sender, names a verified address forwards the delivered copy there unchanged: into that user's mailbox, or through the relay with the recipient as the envelope sender. Auto-forwarding's `disposition` sets the labels of the recipient's own copy, and a forwarded copy is not forwarded again.
+
 ## Gmail Drafts
 
 - `GET /gmail/v1/users/:userId/drafts` - list drafts
@@ -62,9 +64,21 @@ Google authentication is permissive by default for local bearer-token workflows.
 
 - `GET /gmail/v1/users/:userId/settings/filters` - list filters
 - `POST /gmail/v1/users/:userId/settings/filters` - create filter
+- `GET /gmail/v1/users/:userId/settings/filters/:id` - get filter
 - `DELETE /gmail/v1/users/:userId/settings/filters/:id` - delete filter
 - `GET /gmail/v1/users/:userId/settings/forwardingAddresses` - list forwarding addresses
+- `POST /gmail/v1/users/:userId/settings/forwardingAddresses` - create forwarding address
+- `GET /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail` - get forwarding address
+- `DELETE /gmail/v1/users/:userId/settings/forwardingAddresses/:forwardingEmail` - delete forwarding address
+- `GET /gmail/v1/users/:userId/settings/autoForwarding` - get auto-forwarding
+- `PUT /gmail/v1/users/:userId/settings/autoForwarding` - update auto-forwarding
+- `GET /gmail/v1/users/:userId/settings/delegates` - list delegates
+- `POST /gmail/v1/users/:userId/settings/delegates` - add delegate
+- `GET /gmail/v1/users/:userId/settings/delegates/:delegateEmail` - get delegate
+- `DELETE /gmail/v1/users/:userId/settings/delegates/:delegateEmail` - remove delegate
 - `GET /gmail/v1/users/:userId/settings/sendAs` - list send-as aliases
+
+Forwarding addresses in the user's domain or one of its subdomains are created `accepted`; any other address is `pending`, and the emulator does not model its owner's verification, so seed an address already verified with `forwarding_addresses`. Auto-forwarding and a filter's `forward` action require an `accepted` address, and a delegate must be another user with the same hosted domain.
 
 ## Calendar
 

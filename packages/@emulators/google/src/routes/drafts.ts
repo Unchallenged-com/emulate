@@ -3,6 +3,7 @@ import type { Context } from "@emulators/core";
 import {
   createDraftMessage,
   deleteDraftMessage,
+  deliverSentMessage,
   formatDraftResource,
   getDraftById,
   getDraftMessage,
@@ -23,6 +24,7 @@ import {
 } from "../route-helpers.js";
 import { MailEvent, recordGmailEvent } from "../reports.js";
 import { getGoogleStore } from "../store.js";
+import { relaySentMessage } from "../smtp-relay.js";
 
 export function draftRoutes({ app, store }: RouteContext): void {
   const gs = getGoogleStore(store);
@@ -66,6 +68,11 @@ export function draftRoutes({ app, store }: RouteContext): void {
       return googleApiError(c, 404, "Requested entity was not found.", "notFound", "NOT_FOUND");
     }
     recordGmailEvent(c, store, message, MailEvent.sent);
+    const { outside, raw, forwarded } = deliverSentMessage(gs, message);
+    if (raw) {
+      relaySentMessage(store, message, outside, raw);
+      for (const forward of forwarded) relaySentMessage(store, forward.message, forward.recipients, raw);
+    }
 
     return c.json({
       id: message.gmail_id,
