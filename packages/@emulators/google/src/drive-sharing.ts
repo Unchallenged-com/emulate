@@ -35,7 +35,7 @@ function grantee(type: PermissionType, emailAddress: string | null, domain: stri
 }
 
 /** The domains a user belongs to: their address's domain and, for a Workspace account, its hosted domain. */
-function userDomains(gs: GoogleStore, userEmail: string): string[] {
+export function userDomains(gs: GoogleStore, userEmail: string): string[] {
   const user = gs.users.findOneBy("email", userEmail);
   return [normalize(userEmail).split("@")[1] ?? "", ...(user?.hd ? [normalize(user.hd)] : [])].filter(Boolean);
 }

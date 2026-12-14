@@ -7,8 +7,10 @@ import type {
   GoogleActivityParameter,
   GoogleActivityResource,
   GoogleDriveItem,
+  GoogleDrivePermission,
   GoogleUser,
 } from "./entities.js";
+import { effectivePermissions, userDomains } from "./drive-sharing.js";
 import { getAuthenticatedEmail } from "./helpers.js";
 import { tokenGrant } from "./oauth-tokens.js";
 import { getGoogleStore } from "./store.js";
@@ -178,15 +180,81 @@ const DOC_TYPES: Record<string, string> = {
   "video/quicktime": "quicktime",
 };
 
+const docType = (item: GoogleDriveItem) =>
+  item.mime_type.startsWith("video/")
+    ? (DOC_TYPES[item.mime_type] ?? "video")
+    : (DOC_TYPES[item.mime_type] ?? "unknown");
+
+/**
+ * The item's visibility, among the Drive events reference's values: link sharing to anyone first, then to the owner's
+ * domain ("Anyone with the link within the audience can access, apart from possible sharing with individual
+ * users/groups outside the audience"), then users and groups outside the domain or within it.
+ */
+export function driveVisibility(store: Store, item: GoogleDriveItem): string {
+  const gs = getGoogleStore(store);
+  const own = userDomains(gs, item.user_email);
+  const permissions = effectivePermissions(gs, item);
+  const ownDomain = (p: GoogleDrivePermission) => p.type === "domain" && own.includes((p.domain ?? "").toLowerCase());
+  const outside = (p: GoogleDrivePermission) =>
+    p.type === "domain"
+      ? !ownDomain(p)
+      : (p.type === "user" || p.type === "group") &&
+        !own.includes((p.email_address ?? "").toLowerCase().split("@")[1] ?? "");
+  const anyone = permissions.filter((p) => p.type === "anyone");
+  if (anyone.some((p) => p.allow_file_discovery)) return "public_on_the_web";
+  if (anyone.length > 0) return "people_with_link";
+  const domain = permissions.filter(ownDomain);
+  if (domain.some((p) => p.allow_file_discovery)) return "public_in_the_domain";
+  if (domain.length > 0) return "people_within_domain_with_link";
+  if (permissions.some(outside)) return "shared_externally";
+  return permissions.length > 0 ? "shared_internally" : "private";
+}
+
+const EXTERNAL_VISIBILITIES = new Set(["public_on_the_web", "people_with_link", "shared_externally"]);
+
+/** The parameters Drive events share, in the order of recorded activities, with the event's own after `visibility`. */
+function driveParameters(
+  item: GoogleDriveItem,
+  visibility: string,
+  primary: boolean,
+  leading: GoogleActivityParameter[],
+  specific: GoogleActivityParameter[],
+): GoogleActivityParameter[] {
+  return [
+    { name: "primary_event", boolValue: primary },
+    { name: "billable", boolValue: true },
+    ...leading,
+    { name: "owner_is_shared_drive", boolValue: false },
+    param("owner", item.user_email),
+    param("doc_id", item.google_id),
+    param("doc_type", docType(item)),
+    { name: "is_encrypted", boolValue: false },
+    param("doc_title", item.name),
+    param("visibility", visibility),
+    ...specific,
+    { name: "actor_is_collaborator_account", boolValue: false },
+    { name: "owner_is_team_drive", boolValue: false },
+  ];
+}
+
+function recordDriveActivity(c: Context, store: Store, item: GoogleDriveItem, events: GoogleActivityEvent[]): void {
+  const email = getAuthenticatedEmail(c);
+  const actor = email ? getGoogleStore(store).users.findOneBy("email", email) : undefined;
+  if (!inAccount(actor)) return;
+  record(c, store, "drive", actor, events, null, [
+    { id: item.google_id, title: item.name, type: "DRIVE_ITEM", relation: "DRIVE_PRIMARY" },
+  ]);
+}
+
 /**
  * A Drive event (type `access`) of the calling user on an item. The parameters and their order are those of recorded
- * activities (third-party parser test records of 2023 to 2025), values from the Drive events reference: the emulator
- * has no sharing, so every item is `private` and owned by its user. `originating_app_id`, "the Google Cloud project
- * number of the app", is left out: the emulator's clients have none. Event-specific parameters follow `visibility`.
- * The item is the activity's resource, as recent recorded Drive activities name it: in `resourceDetails`, `type`
- * `DRIVE_ITEM` with its title and `relation` `DRIVE_PRIMARY`, and its ID in the event's `resourceIds`; an item owned
- * by a user carries no `ownerDetails` there (third-party parser test records of 2025 and 2026; the Reports discovery
- * document's `ResourceDetails`).
+ * activities (third-party parser test records of 2023 to 2025), values from the Drive events reference, `visibility`
+ * from the item's permissions; every item is in My Drive. `originating_app_id`, "the Google Cloud project number of the
+ * app", is left out: the emulator's clients have none. Event-specific parameters follow `visibility`. The item is the
+ * activity's resource, as recent recorded Drive activities name it: in `resourceDetails`, `type` `DRIVE_ITEM` with its
+ * title and `relation` `DRIVE_PRIMARY`, and its ID in the event's `resourceIds`; an item owned by a user carries no
+ * `ownerDetails` there (third-party parser test records of 2025 and 2026; the Reports discovery document's
+ * `ResourceDetails`).
  */
 export function recordDriveEvent(
   c: Context,
@@ -195,42 +263,92 @@ export function recordDriveEvent(
   name: "create" | "upload" | "access_item_content" | "rename" | "move",
   ...specific: GoogleActivityParameter[]
 ): void {
-  const email = getAuthenticatedEmail(c);
-  const actor = email ? getGoogleStore(store).users.findOneBy("email", email) : undefined;
-  if (!inAccount(actor)) return;
-  record(
-    c,
-    store,
-    "drive",
-    actor,
-    [
-      {
-        type: "access",
-        name,
-        parameters: [
-          { name: "primary_event", boolValue: true },
-          { name: "billable", boolValue: true },
-          { name: "owner_is_shared_drive", boolValue: false },
-          param("owner", item.user_email),
-          param("doc_id", item.google_id),
-          param(
-            "doc_type",
-            item.mime_type.startsWith("video/")
-              ? (DOC_TYPES[item.mime_type] ?? "video")
-              : (DOC_TYPES[item.mime_type] ?? "unknown"),
-          ),
-          { name: "is_encrypted", boolValue: false },
-          param("doc_title", item.name),
-          param("visibility", "private"),
-          ...specific,
-          { name: "actor_is_collaborator_account", boolValue: false },
-          { name: "owner_is_team_drive", boolValue: false },
-        ],
-      },
-    ],
-    null,
-    [{ id: item.google_id, title: item.name, type: "DRIVE_ITEM", relation: "DRIVE_PRIMARY" }],
-  );
+  recordDriveActivity(c, store, item, [
+    { type: "access", name, parameters: driveParameters(item, driveVisibility(store, item), true, [], specific) },
+  ]);
+}
+
+/** A grantee's access, before or after a sharing change; `null` for none. */
+export type DriveGrant = Pick<
+  GoogleDrivePermission,
+  "type" | "role" | "email_address" | "domain" | "allow_file_discovery"
+> | null;
+
+// The roles as the events' `old_value` and `new_value` name them.
+const ACCESS_VALUES: Record<GoogleDrivePermission["role"], string> = {
+  reader: "can_view",
+  commenter: "can_comment",
+  writer: "can_edit",
+};
+const accessValue = (grant: DriveGrant) => (grant ? ACCESS_VALUES[grant.role] : "none");
+
+// A link permission's visibility for its audience, `private` when there is none.
+function linkVisibility(grant: DriveGrant): string {
+  if (!grant) return "private";
+  if (grant.type === "anyone") return grant.allow_file_discovery ? "public_on_the_web" : "people_with_link";
+  return grant.allow_file_discovery ? "public_in_the_domain" : "people_within_domain_with_link";
+}
+
+/**
+ * A sharing change on an item, as one activity: the side `edit` event of recorded sharing activities (primary_event
+ * false), then, for a user or a group, `change_user_access` with `target_user`; for a domain or anyone with the link
+ * (`target_domain` `all`), `change_document_visibility` and `change_document_access_scope`. Each carries the item's
+ * visibility before (`old_visibility`) and after, and `visibility_change` when it crosses the domain. Names, values and
+ * the order of `change_user_access` come from the Drive events reference and recorded activities of 2024 and 2026
+ * (third-party parser test records), where `old_value` and `new_value` are lists; the link events follow the same order.
+ */
+export function recordDriveSharingChange(
+  c: Context,
+  store: Store,
+  item: GoogleDriveItem,
+  oldVisibility: string,
+  before: DriveGrant,
+  after: DriveGrant,
+): void {
+  if (before && after && before.role === after.role && before.allow_file_discovery === after.allow_file_discovery) {
+    return;
+  }
+  const visibility = driveVisibility(store, item);
+  const crossed = EXTERNAL_VISIBILITIES.has(visibility) !== EXTERNAL_VISIBILITIES.has(oldVisibility);
+  const visibilityChange = !crossed ? "none" : EXTERNAL_VISIBILITIES.has(visibility) ? "external" : "internal";
+  const grant = (after ?? before)!;
+  const change = (name: string, target: GoogleActivityParameter, oldValue: string, newValue: string) => ({
+    type: "acl_change",
+    name,
+    parameters: driveParameters(
+      item,
+      visibility,
+      true,
+      [
+        param("visibility_change", visibilityChange),
+        target,
+        { name: "old_value", multiValue: [oldValue] },
+        { name: "new_value", multiValue: [newValue] },
+        param("old_visibility", oldVisibility),
+      ],
+      [],
+    ),
+  });
+  const events: GoogleActivityEvent[] = [
+    { type: "access", name: "edit", parameters: driveParameters(item, visibility, false, [], []) },
+  ];
+  if (grant.type === "user" || grant.type === "group") {
+    events.push(
+      change(
+        "change_user_access",
+        param("target_user", grant.email_address ?? ""),
+        accessValue(before),
+        accessValue(after),
+      ),
+    );
+  } else {
+    const target = param("target_domain", grant.type === "anyone" ? "all" : (grant.domain ?? ""));
+    events.push(
+      change("change_document_visibility", target, linkVisibility(before), linkVisibility(after)),
+      change("change_document_access_scope", target, accessValue(before), accessValue(after)),
+    );
+  }
+  recordDriveActivity(c, store, item, events);
 }
 
 /** An activity as the Reports API returns it. */

@@ -32,7 +32,7 @@ import {
   parseGoogleBody,
   requireGoogleAuth,
 } from "../route-helpers.js";
-import { param, recordDriveEvent } from "../reports.js";
+import { driveVisibility, param, recordDriveEvent, recordDriveSharingChange } from "../reports.js";
 import { getGoogleStore } from "../store.js";
 
 export function driveRoutes({ app, store }: RouteContext): void {
@@ -222,7 +222,8 @@ export function driveRoutes({ app, store }: RouteContext): void {
     }
 
     const allowFileDiscovery = typeof body.allowFileDiscovery === "boolean" ? body.allowFileDiscovery : false;
-    const { permission } = grantPermission(gs, item, {
+    const oldVisibility = driveVisibility(store, item);
+    const { permission, previous } = grantPermission(gs, item, {
       type,
       role: role as GoogleDrivePermission["role"],
       email_address: type === "user" || type === "group" ? emailAddress : null,
@@ -230,6 +231,7 @@ export function driveRoutes({ app, store }: RouteContext): void {
       // "This is only applicable for permissions of type `domain` or `anyone`."
       allow_file_discovery: type === "domain" || type === "anyone" ? allowFileDiscovery : null,
     });
+    recordDriveSharingChange(c, store, item, oldVisibility, previous, permission);
     return c.json(formatPermission(gs, permission));
   });
 
@@ -257,7 +259,10 @@ export function driveRoutes({ app, store }: RouteContext): void {
     const role = getString(await parseGoogleBody(c), "role");
     if (role === "owner") return driveError(c, 400, "Ownership transfer is not supported.", "badRequest");
     if (role !== undefined && !SHARED_ROLES.some((value) => value === role)) return invalid(c, "role");
+    const oldVisibility = driveVisibility(store, item);
+    const previous = { ...permission };
     const updated = role ? updatePermissionRole(gs, permission, role as GoogleDrivePermission["role"]) : permission;
+    recordDriveSharingChange(c, store, item, oldVisibility, previous, updated);
     return c.json(formatPermission(gs, updated));
   });
 
@@ -271,7 +276,9 @@ export function driveRoutes({ app, store }: RouteContext): void {
     if (isOwnerPermissionId(gs, item, permissionId)) return cannotChangeOwner(c);
     const permission = findPermission(gs, item, permissionId);
     if (!permission) return permissionNotFound(c);
+    const oldVisibility = driveVisibility(store, item);
     revokePermission(gs, permission);
+    recordDriveSharingChange(c, store, item, oldVisibility, permission, null);
     return c.body(null, 204);
   });
 }
