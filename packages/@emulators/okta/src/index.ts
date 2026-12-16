@@ -56,12 +56,17 @@ export interface OktaSeedConfig {
     /** The user's Okta password. */
     password?: string;
   }>;
-  /** Enrolled `token:software:totp` factors, with their base32 shared secret. */
+  /**
+   * Enrolled factors: `token:software:totp` (the default) with its base32 shared secret, or Okta Verify `push` with
+   * the key its device answers pushes with, and the device's `profile`.
+   */
   factors?: Array<{
     user_okta_id: string;
+    factor_type?: "token:software:totp" | "push";
     provider?: "GOOGLE" | "OKTA";
     shared_secret: string;
     okta_id?: string;
+    profile?: Record<string, string>;
   }>;
   groups?: Array<{
     okta_id?: string;
@@ -302,18 +307,22 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: OktaSeedC
   if (config.factors) {
     for (const factor of config.factors) {
       if (!okta.users.findOneBy("okta_id", factor.user_okta_id)) continue;
-      const provider = factor.provider ?? "GOOGLE";
+      const factorType = factor.factor_type ?? "token:software:totp";
+      const push = factorType === "push";
+      // Okta Verify push factors are Okta's own.
+      const provider = push ? "OKTA" : (factor.provider ?? "GOOGLE");
       const enrolled = okta.factors
         .findBy("user_okta_id", factor.user_okta_id)
-        .some((entry) => entry.factor_type === "token:software:totp" && entry.provider === provider);
+        .some((entry) => entry.factor_type === factorType && entry.provider === provider);
       if (enrolled) continue;
       okta.factors.insert({
-        factor_id: factor.okta_id ?? generateOktaId("ost"),
+        factor_id: factor.okta_id ?? generateOktaId(push ? "opf" : "ost"),
         user_okta_id: factor.user_okta_id,
-        factor_type: "token:software:totp",
+        factor_type: factorType,
         provider,
         status: "ACTIVE",
         shared_secret: factor.shared_secret,
+        ...(push ? { profile: { ...factor.profile }, enrollment_id: generateOktaId("pfd") } : {}),
       });
     }
   }

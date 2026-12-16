@@ -13,8 +13,9 @@ const TOTP = "token:software:totp";
 const TOTP_PROVIDERS = new Set(["GOOGLE", "OKTA"]);
 
 // The factor names Okta writes in the outcome reason of factor events ("User set up SOFT_TOKEN factor"): Okta Verify
-// codes are OKTA_SOFT_TOKEN, other authenticator apps SOFT_TOKEN.
+// codes are OKTA_SOFT_TOKEN, Okta Verify push OKTA_VERIFY_PUSH, other authenticator apps SOFT_TOKEN.
 function factorName(factor: OktaFactor): string {
+  if (factor.factor_type === "push") return "OKTA_VERIFY_PUSH";
   return factor.provider === "OKTA" ? "OKTA_SOFT_TOKEN" : "SOFT_TOKEN";
 }
 
@@ -40,7 +41,8 @@ export function factorResponse(baseUrl: string, user: OktaUser, factor: OktaFact
     status: factor.status,
     created: factor.created_at,
     lastUpdated: factor.updated_at,
-    profile: { credentialId: user.login },
+    // A push factor's profile describes its device.
+    profile: factor.factor_type === "push" ? { ...factor.profile } : { credentialId: user.login },
     _links: links,
   };
 }
