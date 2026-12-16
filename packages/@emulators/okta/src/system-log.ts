@@ -99,6 +99,10 @@ const EVENT_TYPES = {
     legacy: "core.user.factor.attempt_success",
   },
   "user.authentication.verify": { displayMessage: "Verify user identity", legacy: null },
+  "system.push.send_factor_verify_push": {
+    displayMessage: "A push was sent to a user for verification",
+    legacy: null,
+  },
   "policy.evaluate_sign_on": { displayMessage: "Evaluation of sign-on policy", legacy: null },
   "user.account.lock": { displayMessage: "Max sign in attempts exceeded", legacy: "core.user_auth.account_locked" },
   "app.generic.unauth_app_access_attempt": {

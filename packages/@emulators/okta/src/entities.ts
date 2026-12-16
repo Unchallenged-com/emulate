@@ -100,8 +100,12 @@ export interface OktaFactor extends Entity {
   factor_type: string;
   provider: string;
   status: "PENDING_ACTIVATION" | "ACTIVE";
-  /** The TOTP shared secret, base32. */
+  /** The TOTP shared secret, base32; for a `push` factor, the key its device answers pushes with. */
   shared_secret: string;
+  /** A `push` factor's device: `name`, `platform`, `deviceType` and `version`, as the Factors API shows them. */
+  profile?: Record<string, string>;
+  /** The Identity Engine authenticator enrollment (`pfd`) of a `push` factor, as the System Log targets it. */
+  enrollment_id?: string;
 }
 
 /** An Okta session, opened by a sign-in. */

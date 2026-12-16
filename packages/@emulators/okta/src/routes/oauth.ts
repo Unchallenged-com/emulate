@@ -23,7 +23,7 @@ import {
   registerSignInCompletion,
   sessionSatisfies,
   startTransaction,
-  totpFactors,
+  secondFactors,
 } from "../sign-in.js";
 import { renderChallengePage, renderSignInPage } from "./sign-in.js";
 import {
@@ -635,7 +635,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
         recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "ALLOW");
         return completeAuthorization(c, authServerId, sessionUser, request, session, "reused");
       }
-      const factors = totpFactors(store, sessionUser);
+      const factors = secondFactors(store, sessionUser);
       if (satisfied === "step-up" && !prompts.includes("none") && factors.length > 0) {
         recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "CHALLENGE");
         const transaction = startTransaction(store, {

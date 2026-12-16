@@ -4,27 +4,45 @@ import type { OktaFactor, OktaSession, OktaUser } from "../entities.js";
 import { oktaError, readJsonObject } from "../route-helpers.js";
 import { addSessionMethods, openSession } from "../sessions.js";
 import {
+  answerPush,
   consumeSessionToken,
   endTransaction,
   factorStep,
   findTransaction,
   issueSessionToken,
+  oktaVerifyAuthenticatorId,
   passwordStep,
+  pendingPushes,
+  pollPush,
+  pushFactorByKey,
+  pushFactors,
+  secondFactors,
+  sendPush,
   signInCompletion,
   startTransaction,
   totpFactors,
+  transactionApp,
   transactionUser,
   type SignInTransaction,
 } from "../sign-in.js";
 import { getOktaStore } from "../store.js";
 
 // The sign-in, through two interfaces: HTML forms posting to the paths of Okta's hosted sign-in page
-// (`/idp/idx/identify`, `/idp/idx/challenge/answer`), and the Classic Engine Authentication API (`/api/v1/authn`,
-// https://developer.okta.com/docs/reference/api/authn/), which "still works in Identity Engine".
+// (`/idp/idx/identify`, `/idp/idx/challenge/answer`, and for Okta Verify push `/idp/idx/challenge`,
+// `/idp/idx/authenticators/poll` and `/idp/idx/challenge/resend`), and the Classic Engine Authentication API
+// (`/api/v1/authn`, https://developer.okta.com/docs/reference/api/authn/), which "still works in Identity Engine".
+//
+// Okta delivers an Okta Verify push through Apple's or Google's notification service, not its own API: the device
+// reads its pushes at `/_okta/simulate/push-challenges`, then answers at the verify URL Okta Verify posts to in 2024
+// System Log records, `/idp/authenticators/{authenticatorId}/transactions/{transactionId}/verify`. Both take the
+// factor's device key as a bearer token, so only the device's holder can answer.
 
 const SERVICE_LABEL = "Okta";
 const AUTHENTICATION_FAILED = "Authentication failed";
 const INVALID_PASSCODE = "Invalid Passcode/Answer";
+// The Sign-In Widget's messages for a push the user rejected, and for one that expired.
+const PUSH_REJECTED = "You have chosen to reject this login.";
+const PUSH_EXPIRED = "Your push notification has expired.";
 
 function errorLine(error: string | undefined): string {
   return error ? `<p class="error-msg">${escapeHtml(error)}</p>` : "";
@@ -44,19 +62,52 @@ export function renderSignInPage(transaction: SignInTransaction, subtitle: strin
   return renderCardPage("Sign in with Okta", subtitle, formHtml, SERVICE_LABEL);
 }
 
+function pushForm(transaction: SignInTransaction, action: string, label: string): string {
+  return `<form method="post" action="${action}" class="checkout-form-section">
+<input type="hidden" name="stateHandle" value="${escapeAttr(transaction.handle)}"/>
+<input type="hidden" name="authenticator" value="okta_verify"/>
+<input type="hidden" name="method" value="push"/>
+<button type="submit" class="user-btn"><span class="user-text"><span class="user-login">${label}</span></span></button>
+</form>`;
+}
+
+/** The second factor: a code form for TOTP factors, a button sending a push for Okta Verify push factors. */
 export function renderChallengePage(transaction: SignInTransaction, factors: OktaFactor[], error?: string) {
-  const name = factors[0]?.provider === "OKTA" ? "Okta Verify" : "Google Authenticator";
-  const formHtml = `${errorLine(error)}
-<form method="post" action="/idp/idx/challenge/answer" class="checkout-form-section">
+  const totp = factors.filter((factor) => factor.factor_type !== "push");
+  const push = factors.some((factor) => factor.factor_type === "push");
+  const name = totp.length === 0 || totp[0]?.provider === "OKTA" ? "Okta Verify" : "Google Authenticator";
+  const codeForm =
+    totp.length > 0
+      ? `<form method="post" action="/idp/idx/challenge/answer" class="checkout-form-section">
 <input type="hidden" name="stateHandle" value="${escapeAttr(transaction.handle)}"/>
 <label class="checkout-form-label" for="passcode">Enter code</label>
 <input class="checkout-input" id="passcode" type="text" inputmode="numeric" name="credentials.passcode" autocomplete="one-time-code"/>
 <button type="submit" class="user-btn"><span class="user-text"><span class="user-login">Verify</span></span></button>
-</form>`;
+</form>`
+      : "";
+  const formHtml = `${errorLine(error)}
+${codeForm}${push ? pushForm(transaction, "/idp/idx/challenge", "Send push") : ""}`;
   return renderCardPage(
     `Verify with ${name}`,
-    "Enter the code displayed on your authenticator app.",
+    totp.length > 0 ? "Enter the code displayed on your authenticator app." : "Get a push notification.",
     formHtml,
+    SERVICE_LABEL,
+  );
+}
+
+/** The page a browser waits on while the push is pending, or the rejection or expiry, with a resend. */
+function renderPushPage(transaction: SignInTransaction, error?: string) {
+  const poll = error
+    ? ""
+    : `<form method="post" action="/idp/idx/authenticators/poll" class="checkout-form-section">
+<input type="hidden" name="stateHandle" value="${escapeAttr(transaction.handle)}"/>
+<button type="submit" class="user-btn"><span class="user-text"><span class="user-login">Check</span></span></button>
+</form>`;
+  return renderCardPage(
+    "Verify with Okta Verify",
+    error ? "" : "Push notification sent. Respond on your mobile device.",
+    `${errorLine(error)}
+${poll}${pushForm(transaction, "/idp/idx/challenge/resend", "Resend push")}`,
     SERVICE_LABEL,
   );
 }
@@ -144,6 +195,46 @@ export function signInRoutes({ app, store, baseUrl }: RouteContext): void {
     }
   });
 
+  /** The transaction and user of a sign-in page waiting on its second factor. */
+  const challengedPage = async (c: Context<AppEnv>) => {
+    const body = await c.req.parseBody();
+    const transaction = findTransaction(store, bodyStr(body.stateHandle), "idx");
+    const user = transaction && transactionUser(store, transaction);
+    if (!transaction || transaction.status !== "CHALLENGE" || !user) return undefined;
+    return { transaction, user };
+  };
+
+  const sendPushPage = async (c: Context<AppEnv>) => {
+    const challenged = await challengedPage(c);
+    if (!challenged) return unknownTransactionPage(c);
+    const factor = pushFactors(store, challenged.user)[0];
+    if (!factor) return noFactorPage(c);
+    sendPush(store, c, challenged.transaction, challenged.user, factor);
+    return c.html(renderPushPage(challenged.transaction));
+  };
+
+  app.post("/idp/idx/challenge", sendPushPage);
+  app.post("/idp/idx/challenge/resend", sendPushPage);
+
+  app.post("/idp/idx/authenticators/poll", async (c) => {
+    const challenged = await challengedPage(c);
+    if (!challenged) return unknownTransactionPage(c);
+    const { transaction, user } = challenged;
+    const result = pollPush(store, c, transaction, user);
+    switch (result.state) {
+      case "NONE":
+        return unknownTransactionPage(c);
+      case "WAITING":
+        return c.html(renderPushPage(transaction));
+      case "REJECTED":
+        return c.html(renderPushPage(transaction, PUSH_REJECTED), 403);
+      case "TIMEOUT":
+        return c.html(renderPushPage(transaction, PUSH_EXPIRED), 403);
+      case "APPROVED":
+        return finishPages(c, transaction, user);
+    }
+  });
+
   app.post("/idp/idx/challenge/answer", async (c) => {
     const body = await c.req.parseBody();
     const transaction = findTransaction(store, bodyStr(body.stateHandle), "idx");
@@ -162,15 +253,46 @@ export function signInRoutes({ app, store, baseUrl }: RouteContext): void {
   const authenticationFailed = (c: Context<AppEnv>) => oktaError(c, 401, "E0000004", AUTHENTICATION_FAILED);
   const invalidToken = (c: Context<AppEnv>) => oktaError(c, 401, "E0000011", "Invalid token provided");
 
+  const verifyPath = (factor: OktaFactor) => `/api/v1/authn/factors/${encodeURIComponent(factor.factor_id)}/verify`;
+  // A push factor's profile describes its device.
+  const profileOf = (user: OktaUser, factor: OktaFactor) =>
+    factor.factor_type === "push" ? { ...factor.profile } : { credentialId: user.login };
+
   const factorsOf = (user: OktaUser) =>
-    totpFactors(store, user).map((factor) => ({
+    secondFactors(store, user).map((factor) => ({
       id: factor.factor_id,
       factorType: factor.factor_type,
       provider: factor.provider,
       vendorName: factor.provider,
-      profile: { credentialId: user.login },
-      _links: { verify: link(`/api/v1/authn/factors/${encodeURIComponent(factor.factor_id)}/verify`) },
+      profile: profileOf(user, factor),
+      _links: { verify: link(verifyPath(factor)) },
     }));
+
+  /** An `MFA_CHALLENGE` answer for a push: waiting (with the poll link), rejected or timed out. */
+  const pushChallenge = (
+    transaction: SignInTransaction,
+    user: OktaUser,
+    factor: OktaFactor,
+    factorResult: "WAITING" | "REJECTED" | "TIMEOUT",
+  ) => ({
+    stateToken: transaction.handle,
+    status: "MFA_CHALLENGE",
+    factorResult,
+    _embedded: {
+      user: authnUser(user),
+      factor: {
+        id: factor.factor_id,
+        factorType: factor.factor_type,
+        provider: factor.provider,
+        profile: profileOf(user, factor),
+      },
+    },
+    _links: {
+      next: link(verifyPath(factor), factorResult === "WAITING" ? "poll" : "verify"),
+      cancel: link("/api/v1/authn/cancel"),
+      resend: [link(`${verifyPath(factor)}/resend`, "push")],
+    },
+  });
 
   const mfaRequired = (transaction: SignInTransaction, user: OktaUser) => ({
     stateToken: transaction.handle,
@@ -232,8 +354,30 @@ export function signInRoutes({ app, store, baseUrl }: RouteContext): void {
         { errorSummary: "This operation is not allowed in the current authentication state." },
       ]);
     }
-    const factor = totpFactors(store, user).find((entry) => entry.factor_id === c.req.param("factorId"));
+    const factor = secondFactors(store, user).find((entry) => entry.factor_id === c.req.param("factorId"));
     if (!factor) return oktaError(c, 404, "E0000007", "Not found: factor");
+
+    // A push factor's verify sends the push, then is the poll link: WAITING, then SUCCESS, REJECTED or TIMEOUT.
+    if (factor.factor_type === "push") {
+      const result = pollPush(store, c, transaction, user);
+      switch (result.state) {
+        case "APPROVED":
+          return c.json(success(transaction, user));
+        case "WAITING":
+          if (result.factorId === factor.factor_id) return c.json(pushChallenge(transaction, user, factor, "WAITING"));
+          break;
+        case "REJECTED":
+        case "TIMEOUT":
+          if (result.factorId === factor.factor_id) {
+            return c.json(pushChallenge(transaction, user, factor, result.state));
+          }
+          break;
+        case "NONE":
+          break;
+      }
+      sendPush(store, c, transaction, user, factor);
+      return c.json(pushChallenge(transaction, user, factor, "WAITING"));
+    }
 
     const passCode = typeof body.passCode === "string" ? body.passCode : "";
     const step = factorStep(store, c, transaction, user, [factor], passCode);
@@ -243,6 +387,59 @@ export function signInRoutes({ app, store, baseUrl }: RouteContext): void {
       ]);
     }
     return c.json(success(transaction, step.user));
+  });
+
+  app.post("/api/v1/authn/factors/:factorId/verify/resend", async (c) => {
+    const body = await readJsonObject(c);
+    const transaction = findTransaction(store, typeof body.stateToken === "string" ? body.stateToken : "", "authn");
+    const user = transaction && transactionUser(store, transaction);
+    if (!transaction || !user) return invalidToken(c);
+    const factor = pushFactors(store, user).find((entry) => entry.factor_id === c.req.param("factorId"));
+    if (transaction.status !== "CHALLENGE" || !factor) return oktaError(c, 404, "E0000007", "Not found: factor");
+    sendPush(store, c, transaction, user, factor);
+    return c.json(pushChallenge(transaction, user, factor, "WAITING"));
+  });
+
+  // --- The Okta Verify device ---
+
+  const deviceFactor = (c: Context<AppEnv>) =>
+    pushFactorByKey(store, (c.req.header("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim());
+
+  app.get("/_okta/simulate/push-challenges", (c) => {
+    const factor = deviceFactor(c);
+    if (!factor) return invalidToken(c);
+    const authenticatorId = oktaVerifyAuthenticatorId(store);
+    return c.json(
+      pendingPushes(store, factor).map(({ transaction, push, expiresAt }) => {
+        const user = transactionUser(store, transaction);
+        const signedInTo = transactionApp(store, transaction);
+        return {
+          transactionId: push.id,
+          factorId: factor.factor_id,
+          user: user ? { id: user.okta_id, login: user.login } : null,
+          app: signedInTo ? { id: signedInTo.okta_id, label: signedInTo.label } : null,
+          sentAt: push.sentAt,
+          expiresAt,
+          verifyUrl: `${baseUrl}/idp/authenticators/${authenticatorId}/transactions/${push.id}/verify`,
+        };
+      }),
+    );
+  });
+
+  app.post("/idp/authenticators/:authenticatorId/transactions/:transactionId/verify", async (c) => {
+    const factor = deviceFactor(c);
+    if (!factor) return invalidToken(c);
+    const body = await readJsonObject(c);
+    if (body.response !== "APPROVE" && body.response !== "DENY") {
+      return oktaError(c, 400, "E0000001", "Api validation failed: response", [
+        { errorSummary: "response: APPROVE or DENY" },
+      ]);
+    }
+    const known =
+      c.req.param("authenticatorId") === oktaVerifyAuthenticatorId(store) &&
+      answerPush(store, c, factor, c.req.param("transactionId"), body.response);
+    if (!known) return oktaError(c, 404, "E0000007", "Not found: transaction");
+    return c.body(null, 204);
   });
 
   app.post("/api/v1/authn/cancel", async (c) => {

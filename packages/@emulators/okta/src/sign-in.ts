@@ -6,8 +6,8 @@ import { generateOktaId, nowIso } from "./helpers.js";
 import { getOktaStore, type OktaStore } from "./store.js";
 import { appTarget, recordLogEvent, sessionId, userEntity, type LogTarget } from "./system-log.js";
 
-// A sign-in that checks credentials, for users who have a password: the password, then a TOTP code when the sign-in
-// policies ask for two factors, with the lockout of the password policy. Users without a password keep the account
+// A sign-in that checks credentials, for users who have a password: the password, then a TOTP code or an Okta Verify
+// push when the sign-in policies ask for two factors, with the lockout of the password policy. Users without a password keep the account
 // picker. The System Log events follow Identity Engine records and Okta's event type catalog
 // (https://developer.okta.com/docs/reference/api/event-types/).
 
@@ -194,7 +194,8 @@ export function sessionSatisfies(decision: SignOnDecision, session: OktaSession)
     Date.now() - Date.parse(session.authenticated_at) > decision.reauthenticateMs
   )
     return "stale";
-  if (decision.factorMode === "2FA" && !(session.amr ?? ["pwd"]).includes("otp")) return "step-up";
+  // "mfa" is in the session's methods once a second factor was verified, whichever it was.
+  if (decision.factorMode === "2FA" && !(session.amr ?? ["pwd"]).includes("mfa")) return "step-up";
   return "yes";
 }
 
@@ -227,6 +228,16 @@ export interface SignInTransaction {
   amr: string[];
   status: "IDENTIFY" | "CHALLENGE";
   challengeAt: string;
+  /** The Okta Verify push the transaction waits on, once one was sent. */
+  push?: PushChallenge;
+}
+
+export interface PushChallenge {
+  /** The `ft` transaction id in the URL the device answers at. */
+  id: string;
+  factorId: string;
+  sentAt: string;
+  answer: "APPROVE" | "DENY" | null;
 }
 
 const TRANSACTIONS_KEY = "okta.sign_in.transactions";
@@ -281,11 +292,25 @@ export function transactionApp(store: Store, transaction: SignInTransaction): Ok
   return transaction.appOktaId ? getOktaStore(store).apps.findOneBy("okta_id", transaction.appOktaId) : undefined;
 }
 
-/** The user's active TOTP factors, the only ones the sign-in verifies. */
-export function totpFactors(store: Store, user: OktaUser): OktaFactor[] {
+function activeFactors(store: Store, user: OktaUser, factorType: string): OktaFactor[] {
   return getOktaStore(store)
     .factors.findBy("user_okta_id", user.okta_id)
-    .filter((factor) => factor.status === "ACTIVE" && factor.factor_type === "token:software:totp");
+    .filter((factor) => factor.status === "ACTIVE" && factor.factor_type === factorType);
+}
+
+/** The user's active TOTP factors. */
+export function totpFactors(store: Store, user: OktaUser): OktaFactor[] {
+  return activeFactors(store, user, "token:software:totp");
+}
+
+/** The user's active Okta Verify push factors. */
+export function pushFactors(store: Store, user: OktaUser): OktaFactor[] {
+  return activeFactors(store, user, "push");
+}
+
+/** Every second factor the sign-in verifies: TOTP codes and Okta Verify pushes. */
+export function secondFactors(store: Store, user: OktaUser): OktaFactor[] {
+  return [...totpFactors(store, user), ...pushFactors(store, user)];
 }
 
 // --- Completions ----------------------------------------------------------------------------------------------------
@@ -371,6 +396,11 @@ function authenticatorOf(factor: OktaFactor) {
   return factor.provider === "OKTA" ? TOTP_AUTHENTICATORS.OKTA : TOTP_AUTHENTICATORS.GOOGLE;
 }
 
+/** The id of the org's Okta Verify authenticator, which the device's verify URL names. */
+export function oktaVerifyAuthenticatorId(store: Store): string {
+  return defaults(store).authenticators.okta_verify!;
+}
+
 /** What a sign-in's events share: its session, its request id, and the app signed in to. */
 type Flow = Pick<SignInTransaction, "sessionId" | "appOktaId" | "challengeAt"> & { authnRequestId: string | null };
 
@@ -415,29 +445,48 @@ class SignInEvents {
 
   /** A factor checked: `user.authentication.auth_via_mfa`, for the password as for the second factor. */
   factorCheck(factor: OktaFactor | "password", ok: boolean): void {
-    const enrollment =
-      factor === "password"
-        ? this.passwordEnrollment({ methodTypeUsed: "Password" })
-        : {
-            id: factor.factor_id,
-            type: "AuthenticatorEnrollment",
-            alternateId: "unknown",
-            displayName: authenticatorOf(factor).name,
-            detailEntry: null,
-          };
+    const push = factor !== "password" && factor.factor_type === "push";
+    let enrollment: LogTarget;
+    if (factor === "password") enrollment = this.passwordEnrollment({ methodTypeUsed: "Password" });
+    else if (push) {
+      // 2024 records of Okta Verify push answers: the enrollment is the `pfd` authenticator enrollment, and an
+      // approval names the properties the device verified.
+      enrollment = {
+        id: factor.enrollment_id ?? factor.factor_id,
+        type: "AuthenticatorEnrollment",
+        alternateId: "unknown",
+        displayName: "Okta Verify",
+        detailEntry: {
+          methodTypeUsed: "Get a push notification",
+          ...(ok ? { methodUsedVerifiedProperties: "[USER_PRESENCE, DEVICE_BOUND, HARDWARE_PROTECTED]" } : {}),
+        },
+      };
+    } else {
+      enrollment = {
+        id: factor.factor_id,
+        type: "AuthenticatorEnrollment",
+        alternateId: "unknown",
+        displayName: authenticatorOf(factor).name,
+        detailEntry: null,
+      };
+    }
     const debugData: Record<string, unknown> = {
       authenticatorMethodChallengeTime: this.transaction.challengeAt,
       factorIntent: "AUTHENTICATION",
     };
     // Okta Verify's TOTP is OKTA_SOFT_TOKEN in the System Log; Google Authenticator's factor name has no source yet.
     if (factor === "password") debugData.factor = "PASSWORD_AS_FACTOR";
-    else if (factor.provider === "OKTA") debugData.factor = "OKTA_SOFT_TOKEN";
+    else if (push) {
+      debugData.factor = "OKTA_VERIFY_PUSH";
+      debugData.pushOnlyResponseType = ok ? "OV_RESPONSE_APPROVE" : "OV_RESPONSE_DENY";
+      debugData.pushWithNumberChallengeResponseType = "OV_WITH_CHALLENGE_RESPONSE_NOT_APPLICABLE";
+    } else if (factor.provider === "OKTA") debugData.factor = "OKTA_SOFT_TOKEN";
     this.record({
       eventType: "user.authentication.auth_via_mfa",
       target: [userEntity(this.user), enrollment],
       authenticationProvider: "FACTOR_PROVIDER",
       credentialProvider:
-        factor === "password" ? "OKTA_CREDENTIAL_PROVIDER" : authenticatorOf(factor).credentialProvider,
+        factor === "password" || push ? "OKTA_CREDENTIAL_PROVIDER" : authenticatorOf(factor).credentialProvider,
       debugData,
       ...(ok
         ? {}
@@ -479,11 +528,21 @@ class SignInEvents {
     });
   }
 
+  /** A push sent to the user's device: `system.push.send_factor_verify_push`, targeting the user alone. */
+  pushSent(): void {
+    this.record({ eventType: "system.push.send_factor_verify_push", target: [userEntity(this.user)] });
+  }
+
   /** The authentication flow reached a successful state, after its last factor. */
   verified(factor: OktaFactor | "password"): void {
     const authenticators = defaults(this.store).authenticators;
+    // The Authenticators API names Okta Verify's push method `push`.
     const method =
-      factor === "password" ? { name: "Password", key: "okta_password", method: "password" } : authenticatorOf(factor);
+      factor === "password"
+        ? { name: "Password", key: "okta_password", method: "password" }
+        : factor.factor_type === "push"
+          ? { name: "Okta Verify", key: "okta_verify", method: "push" }
+          : authenticatorOf(factor);
     this.record({
       eventType: "user.authentication.verify",
       target: [
@@ -574,7 +633,7 @@ export function passwordStep(
     transaction.api === "idx"
       ? evaluateSignOn(store, transactionApp(store, transaction), user)
       : { ...globalSessionRule(store, user), reauthenticateMs: null, rules: [] };
-  const factors = totpFactors(store, user);
+  const factors = secondFactors(store, user);
 
   if (decision.access === "DENY") {
     if (transaction.api === "idx") events.evaluation(decision, "DENY");
@@ -616,13 +675,124 @@ export function factorStep(
   }
   events.factorCheck(matched, true);
   // "mfa" is present whenever a factor verification is performed, "otp" for a one-time passcode.
-  transaction.amr = [...new Set([...transaction.amr, "otp", "mfa"])];
+  return secondFactorVerified(store, c, transaction, user, matched, ["otp", "mfa"]);
+}
+
+function secondFactorVerified(
+  store: Store,
+  c: Context<AppEnv>,
+  transaction: SignInTransaction,
+  user: OktaUser,
+  factor: OktaFactor,
+  amr: string[],
+): FactorStep {
+  transaction.amr = [...new Set([...transaction.amr, ...amr])];
   if (transaction.api === "idx") {
+    const events = new SignInEvents(store, c, transaction, user);
     events.evaluation(evaluateSignOn(store, transactionApp(store, transaction), user), "ALLOW");
-    events.verified(matched);
+    events.verified(factor);
   }
   getOktaStore(store).users.update(user.id, { last_login_at: nowIso() });
   return { kind: "authenticated", user };
+}
+
+// --- Okta Verify push -----------------------------------------------------------------------------------------------
+
+// "The notification expires after five minutes if you don't approve or reject the verification request."
+// (https://help.okta.com/en-us/content/topics/end-user/ov-sign-in-ios.htm)
+const PUSH_LIFETIME_MS = 5 * 60 * 1000;
+
+const pushExpiry = (push: PushChallenge) => Date.parse(push.sentAt) + PUSH_LIFETIME_MS;
+
+/** Sends a push to the factor's device, replacing any earlier one of the transaction. */
+export function sendPush(
+  store: Store,
+  c: Context<AppEnv>,
+  transaction: SignInTransaction,
+  user: OktaUser,
+  factor: OktaFactor,
+): PushChallenge {
+  const push: PushChallenge = {
+    id: `ft${randomBytes(24).toString("base64url").slice(0, 32)}`,
+    factorId: factor.factor_id,
+    sentAt: nowIso(),
+    answer: null,
+  };
+  transaction.push = push;
+  transaction.challengeAt = push.sentAt;
+  new SignInEvents(store, c, transaction, user).pushSent();
+  return push;
+}
+
+export type PushState = "NONE" | "WAITING" | "APPROVED" | "REJECTED" | "TIMEOUT";
+
+/**
+ * Where the transaction's push stands, as the polling client reads it. A rejection or a timeout is read once: the
+ * transaction then has no push, and the next request sends a new one. An approval completes the second step.
+ */
+export function pollPush(
+  store: Store,
+  c: Context<AppEnv>,
+  transaction: SignInTransaction,
+  user: OktaUser,
+): { state: Exclude<PushState, "APPROVED">; factorId?: string } | { state: "APPROVED"; step: FactorStep } {
+  const push = transaction.push;
+  if (!push) return { state: "NONE" };
+  if (push.answer === "APPROVE") {
+    transaction.push = undefined;
+    const factor = pushFactors(store, user).find((entry) => entry.factor_id === push.factorId);
+    if (!factor) return { state: "NONE" };
+    return { state: "APPROVED", step: secondFactorVerified(store, c, transaction, user, factor, ["mfa"]) };
+  }
+  if (push.answer === "DENY") {
+    transaction.push = undefined;
+    return { state: "REJECTED", factorId: push.factorId };
+  }
+  if (Date.now() > pushExpiry(push)) {
+    transaction.push = undefined;
+    return { state: "TIMEOUT", factorId: push.factorId };
+  }
+  return { state: "WAITING", factorId: push.factorId };
+}
+
+/** The active push factor whose device holds this key. */
+export function pushFactorByKey(store: Store, key: string): OktaFactor | undefined {
+  if (!key) return undefined;
+  return getOktaStore(store)
+    .factors.all()
+    .find((factor) => factor.factor_type === "push" && factor.status === "ACTIVE" && factor.shared_secret === key);
+}
+
+/** The pushes waiting for a device's answer. */
+export function pendingPushes(store: Store, factor: OktaFactor) {
+  return [...transactions(store).values()]
+    .filter(
+      (transaction) =>
+        transaction.push?.factorId === factor.factor_id &&
+        transaction.push.answer === null &&
+        Date.now() <= pushExpiry(transaction.push),
+    )
+    .map((transaction) => ({
+      transaction,
+      push: transaction.push!,
+      expiresAt: new Date(pushExpiry(transaction.push!)).toISOString(),
+    }));
+}
+
+/** The device's answer to a waiting push; false when the push is unknown, answered or expired. */
+export function answerPush(
+  store: Store,
+  c: Context<AppEnv>,
+  factor: OktaFactor,
+  pushId: string,
+  answer: "APPROVE" | "DENY",
+): boolean {
+  const pending = pendingPushes(store, factor).find((entry) => entry.push.id === pushId);
+  const user = pending && transactionUser(store, pending.transaction);
+  if (!pending || !user) return false;
+  pending.push.answer = answer;
+  new SignInEvents(store, c, pending.transaction, user).factorCheck(factor, answer === "APPROVE");
+  return true;
 }
 
 /** Records the policy decision of a request that reuses a session, as Okta records it at the authorize endpoint. */
