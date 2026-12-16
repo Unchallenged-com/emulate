@@ -28,6 +28,7 @@ import { signInRoutes } from "./routes/sign-in.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { userRoutes } from "./routes/users.js";
 import { oktaError } from "./route-helpers.js";
+import { releaseExpiredLockouts } from "./sign-in.js";
 import { getOktaStore } from "./store.js";
 
 export { getOktaStore, type OktaStore } from "./store.js";
@@ -321,6 +322,12 @@ export const oktaPlugin: ServicePlugin = {
       c.set("authUser", user);
       c.set("authToken", token);
       c.set("authScopes", user.scopes);
+      return next();
+    });
+
+    // Lockouts end by themselves once their time is up, whatever request reads the user next.
+    app.use("*", async (_c, next) => {
+      releaseExpiredLockouts(store);
       return next();
     });
 
