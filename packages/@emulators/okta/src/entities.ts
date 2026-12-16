@@ -22,6 +22,8 @@ export interface OktaUser extends Entity {
   password_hash?: string | null;
   /** Wrong passwords given at sign-in since the user was last locked out, which the lockout counts. */
   failed_password_attempts?: number;
+  /** When a lockout ends by itself, from the password policy's `autoUnlockMinutes` at the time of the lockout. */
+  auto_unlock_at?: string | null;
   transitioning_to_status: OktaUserStatus | null;
   login: string;
   email: string;

@@ -84,6 +84,7 @@ const EVENT_TYPES = {
   "policy.lifecycle.activate": { displayMessage: "Activate policy", legacy: "policy.activated" },
   "policy.lifecycle.deactivate": { displayMessage: "Deactivate policy", legacy: "policy.deactivated" },
   "policy.lifecycle.delete": { displayMessage: "Delete policy", legacy: "policy.deleted" },
+  "policy.mapping.create": { displayMessage: "Create policy mapping", legacy: null },
   "policy.rule.add": { displayMessage: "Add policy rule", legacy: "policy.rule.added" },
   "policy.rule.update": { displayMessage: "Update policy rule", legacy: "policy.rule.updated" },
   "policy.rule.activate": { displayMessage: "Activate policy rule", legacy: "policy.rule.activated" },

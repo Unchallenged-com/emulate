@@ -199,15 +199,38 @@ function sessionSatisfies(decision: SignOnDecision, session: OktaSession): "yes"
   return "yes";
 }
 
-/** The password policy's lockout settings; `maxAttempts` 10 and `showLockoutFailures` false by default. */
+/**
+ * The password policy's lockout settings; `maxAttempts` 10, `autoUnlockMinutes` 0 ("no limit") and
+ * `showLockoutFailures` false by default.
+ */
 function lockoutSettings(store: Store, user: OktaUser) {
   const okta = getOktaStore(store);
   const policy = applicablePolicy(okta, "PASSWORD", user, userGroups(okta, user));
   const lockout = objectAt(policy?.settings, "password", "lockout");
   return {
     maxAttempts: typeof lockout?.maxAttempts === "number" ? lockout.maxAttempts : 10,
+    autoUnlockMinutes: typeof lockout?.autoUnlockMinutes === "number" ? lockout.autoUnlockMinutes : 0,
     showLockoutFailures: lockout?.showLockoutFailures === true,
   };
+}
+
+/**
+ * Ends the lockouts whose `autoUnlockMinutes` have passed: "the time interval (in minutes) a locked account remains
+ * locked before it is automatically unlocked". The user is `ACTIVE` again from the end of the interval, with a new
+ * count of wrong passwords.
+ */
+export function releaseExpiredLockouts(store: Store): void {
+  const okta = getOktaStore(store);
+  const now = Date.now();
+  for (const user of okta.users.findBy("status", "LOCKED_OUT")) {
+    if (!user.auto_unlock_at || Date.parse(user.auto_unlock_at) > now) continue;
+    okta.users.update(user.id, {
+      status: "ACTIVE",
+      status_changed_at: user.auto_unlock_at,
+      failed_password_attempts: 0,
+      auto_unlock_at: null,
+    });
+  }
 }
 
 // --- Transactions ---------------------------------------------------------------------------------------------------
@@ -608,13 +631,15 @@ export function passwordStep(
   if (user.status !== "ACTIVE") return { kind: "refused" };
 
   if (!verifyPassword(password, user.password_hash)) {
-    const { maxAttempts, showLockoutFailures } = lockoutSettings(store, user);
+    const { maxAttempts, autoUnlockMinutes, showLockoutFailures } = lockoutSettings(store, user);
     const attempts = (user.failed_password_attempts ?? 0) + 1;
     if (maxAttempts > 0 && attempts >= maxAttempts) {
+      const lockedAt = Date.now();
       okta.users.update(user.id, {
         status: "LOCKED_OUT",
-        status_changed_at: nowIso(),
+        status_changed_at: new Date(lockedAt).toISOString(),
         failed_password_attempts: 0,
+        auto_unlock_at: autoUnlockMinutes > 0 ? new Date(lockedAt + autoUnlockMinutes * 60 * 1000).toISOString() : null,
       });
       events.lock();
       events.factorCheck("password", false);
