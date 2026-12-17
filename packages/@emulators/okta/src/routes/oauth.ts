@@ -622,7 +622,7 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
       }
       // A user who signs in with a password has the sign-in policies applied to the session too: it may be too old
       // for the app's rule, or lack the second factor the rule asks for.
-      const decision = evaluateSignOn(store, linkedApp, sessionUser);
+      const decision = evaluateSignOn(store, c, linkedApp, sessionUser);
       const satisfied = sessionSatisfies(decision, session);
       if (decision.access === "DENY") {
         recordSessionEvaluation(store, c, session, linkedApp, sessionUser, decision, "DENY");

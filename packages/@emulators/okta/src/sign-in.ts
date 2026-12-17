@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
-import type { AppEnv, Context, Store } from "@emulators/core";
+import { clientAddress, type AppEnv, type Context, type Store } from "@emulators/core";
 import { verifyPassword, verifyTotp } from "./credentials.js";
-import type { OktaApp, OktaFactor, OktaPolicy, OktaPolicyRule, OktaSession, OktaUser } from "./entities.js";
+import type {
+  OktaApp,
+  OktaFactor,
+  OktaNetworkZone,
+  OktaPolicy,
+  OktaPolicyRule,
+  OktaSession,
+  OktaUser,
+} from "./entities.js";
 import { generateOktaId, nowIso } from "./helpers.js";
 import { getOktaStore, type OktaStore } from "./store.js";
 import { appTarget, recordLogEvent, sessionId, userEntity, type LogTarget } from "./system-log.js";
@@ -66,8 +74,9 @@ function stringsAt(value: Record<string, unknown> | undefined, key: string): str
   return Array.isArray(list) ? list.filter((entry): entry is string => typeof entry === "string") : undefined;
 }
 
-// The `people` condition of a policy or rule: the users and groups it includes and excludes. The emulator evaluates no
-// other condition (network zones, devices, risk): a rule with others applies as if they held.
+// The `people` condition of a policy or rule: the users and groups it includes and excludes. Rules also have their
+// `network` condition evaluated; the emulator evaluates no other condition (devices, risk): a rule with others applies
+// as if they held.
 function peopleMatch(conditions: Record<string, unknown> | null, user: OktaUser, groups: Set<string>): boolean {
   const people = objectAt(conditions, "people");
   const users = objectAt(people, "users");
@@ -78,6 +87,87 @@ function peopleMatch(conditions: Record<string, unknown> | null, user: OktaUser,
   const includedGroups = stringsAt(groupCondition, "include");
   if (!includedUsers?.length && !includedGroups?.length) return true;
   return Boolean(includedUsers?.includes(user.okta_id) || includedGroups?.some((group) => groups.has(group)));
+}
+
+// --- Network zones ----------------------------------------------------------------------------------------------
+
+/** An IPv4 or IPv6 address as a number, with its width in bits. */
+function parseAddress(text: string): { bits: 32 | 128; value: bigint } | undefined {
+  const address = text.trim().replace(/%.*$/, "");
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.some((octet) => octet > 255)) return undefined;
+    return { bits: 32, value: octets.reduce((value, octet) => (value << 8n) | BigInt(octet), 0n) };
+  }
+  if (!address.includes(":")) return undefined;
+  let groups = address;
+  // A trailing dotted quad (`::ffff:192.0.2.1`) is the last two groups.
+  const tail = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+  if (tail) {
+    const embedded = parseAddress(tail[2]!);
+    if (!embedded) return undefined;
+    groups = `${tail[1]}${(embedded.value >> 16n).toString(16)}:${(embedded.value & 0xffffn).toString(16)}`;
+  }
+  const halves = groups.split("::");
+  if (halves.length > 2) return undefined;
+  const split = (half: string) => (half ? half.split(":") : []);
+  const head = split(halves[0]!);
+  const rest = halves.length === 2 ? split(halves[1]!) : [];
+  const missing = 8 - head.length - rest.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return undefined;
+  const all = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...rest];
+  if (all.some((group) => !/^[0-9a-f]{1,4}$/i.test(group))) return undefined;
+  return { bits: 128, value: all.reduce((value, group) => (value << 16n) | BigInt(`0x${group}`), 0n) };
+}
+
+/** Whether an address is in a gateway entry: a `CIDR` block, or a `RANGE` of two addresses (or a single one). */
+function gatewayContains(entry: unknown, address: { bits: number; value: bigint }): boolean {
+  const value = (entry as { value?: unknown } | null)?.value;
+  if (typeof value !== "string") return false;
+  const type = (entry as { type?: unknown }).type;
+  if (type === "CIDR") {
+    const [network, prefixText] = value.split("/");
+    const start = parseAddress(network ?? "");
+    const prefix = prefixText === undefined ? start?.bits : Number(prefixText);
+    if (!start || start.bits !== address.bits || prefix === undefined || !(prefix >= 0 && prefix <= start.bits))
+      return false;
+    const shift = BigInt(start.bits - prefix);
+    return start.value >> shift === address.value >> shift;
+  }
+  if (type === "RANGE") {
+    const [from, to = from] = value.split("-");
+    const low = parseAddress(from ?? "");
+    const high = parseAddress(to ?? "");
+    if (!low || !high || low.bits !== address.bits || high.bits !== address.bits) return false;
+    return low.value <= address.value && address.value <= high.value;
+  }
+  return false;
+}
+
+/**
+ * Whether a client address is in a zone. In an IP zone, "a request's IP address must match the gateway to be
+ * considered within zone" (https://help.okta.com/oie/en-us/content/topics/security/network/about-ip-zones.htm); the
+ * emulator sees one client address, not the IP chain, so the zone's trusted proxies are not walked. A dynamic zone
+ * holds no address, as the emulator knows no address's location, ASN or IP service, and neither does an inactive one.
+ */
+function zoneContains(zone: OktaNetworkZone | undefined, address: string | undefined): boolean {
+  if (!zone || zone.status !== "ACTIVE" || zone.type !== "IP" || !address) return false;
+  const parsed = parseAddress(address);
+  const gateways = zone.fields.gateways;
+  return Boolean(parsed && Array.isArray(gateways) && gateways.some((entry) => gatewayContains(entry, parsed)));
+}
+
+// The `network` condition of a rule (PolicyNetworkCondition): `ANYWHERE`, or `ZONE` with "a set of network zones to be
+// included or excluded", the admin console's "In zone" and "Not in zone"
+// (https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Policy/).
+function networkMatch(okta: OktaStore, conditions: Record<string, unknown> | null, address: string | undefined) {
+  const network = objectAt(conditions, "network");
+  if (network?.connection !== "ZONE") return true;
+  const inZone = (zoneId: string) => zoneContains(okta.zones.findOneBy("zone_id", zoneId), address);
+  if (stringsAt(network, "exclude")?.some(inZone)) return false;
+  const include = stringsAt(network, "include");
+  return !include?.length || include.some(inZone);
 }
 
 function userGroups(okta: OktaStore, user: OktaUser): Set<string> {
@@ -94,10 +184,21 @@ function applicablePolicy(okta: OktaStore, type: string, user: OktaUser, groups:
     .sort(byPriority)[0];
 }
 
-function matchingRule(okta: OktaStore, policy: OktaPolicy, user: OktaUser, groups: Set<string>) {
+function matchingRule(
+  okta: OktaStore,
+  policy: OktaPolicy,
+  user: OktaUser,
+  groups: Set<string>,
+  address: string | undefined,
+) {
   return okta.policyRules
     .findBy("policy_id", policy.policy_id)
-    .filter((rule) => rule.status === "ACTIVE" && peopleMatch(rule.conditions, user, groups))
+    .filter(
+      (rule) =>
+        rule.status === "ACTIVE" &&
+        peopleMatch(rule.conditions, user, groups) &&
+        networkMatch(okta, rule.conditions, address),
+    )
     .sort(byPriority)[0];
 }
 
@@ -115,11 +216,11 @@ function ruleTarget(id: string, name: string, factorMode: FactorMode): LogTarget
  * The global session policy's rule. The default rule of a new org "allows access with a password, IdP, or any factor
  * allowed by the app sign-in policies"; a stored `OKTA_SIGN_ON` rule asks for a factor with `requireFactor`.
  */
-export function globalSessionRule(store: Store, user: OktaUser) {
+export function globalSessionRule(store: Store, user: OktaUser, address: string | undefined) {
   const okta = getOktaStore(store);
   const groups = userGroups(okta, user);
   const policy = applicablePolicy(okta, "OKTA_SIGN_ON", user, groups);
-  const rule: OktaPolicyRule | undefined = policy ? matchingRule(okta, policy, user, groups) : undefined;
+  const rule: OktaPolicyRule | undefined = policy ? matchingRule(okta, policy, user, groups, address) : undefined;
   if (!rule) {
     return {
       access: "ALLOW" as const,
@@ -149,12 +250,12 @@ function durationMs(value: unknown): number | null {
 }
 
 /** The app sign-in policy's rule: the stored `ACCESS_POLICY` assigned to the app, else the default preset. */
-function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser) {
+function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser, address: string | undefined) {
   const okta = getOktaStore(store);
   const policy = app?.access_policy_id ? okta.policies.findOneBy("policy_id", app.access_policy_id) : undefined;
   const rule =
     policy?.type === "ACCESS_POLICY" && policy.status === "ACTIVE"
-      ? matchingRule(okta, policy, user, userGroups(okta, user))
+      ? matchingRule(okta, policy, user, userGroups(okta, user), address)
       : undefined;
   if (!rule) {
     return {
@@ -175,10 +276,16 @@ function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser) {
   };
 }
 
-/** Identity Engine evaluates both the global session policy and the app sign-in policy. */
-export function evaluateSignOn(store: Store, app: OktaApp | undefined, user: OktaUser): SignOnDecision {
-  const global = globalSessionRule(store, user);
-  const appRule = appSignInRule(store, app, user);
+/** Identity Engine evaluates both the global session policy and the app sign-in policy, for the request's client. */
+export function evaluateSignOn(
+  store: Store,
+  c: Context<AppEnv>,
+  app: OktaApp | undefined,
+  user: OktaUser,
+): SignOnDecision {
+  const address = clientAddress(c.req.raw);
+  const global = globalSessionRule(store, user, address);
+  const appRule = appSignInRule(store, app, user, address);
   return {
     access: global.access === "DENY" || appRule.access === "DENY" ? "DENY" : "ALLOW",
     factorMode: global.factorMode === "2FA" || appRule.factorMode === "2FA" ? "2FA" : "1FA",
@@ -572,8 +679,8 @@ export function passwordStep(
   transaction.amr = ["pwd"];
   const decision =
     transaction.api === "idx"
-      ? evaluateSignOn(store, transactionApp(store, transaction), user)
-      : { ...globalSessionRule(store, user), reauthenticateMs: null, rules: [] };
+      ? evaluateSignOn(store, c, transactionApp(store, transaction), user)
+      : { ...globalSessionRule(store, user, clientAddress(c.req.raw)), reauthenticateMs: null, rules: [] };
   const factors = totpFactors(store, user);
 
   if (decision.access === "DENY") {
@@ -618,7 +725,7 @@ export function factorStep(
   // "mfa" is present whenever a factor verification is performed, "otp" for a one-time passcode.
   transaction.amr = [...new Set([...transaction.amr, "otp", "mfa"])];
   if (transaction.api === "idx") {
-    events.evaluation(evaluateSignOn(store, transactionApp(store, transaction), user), "ALLOW");
+    events.evaluation(evaluateSignOn(store, c, transactionApp(store, transaction), user), "ALLOW");
     events.verified(matched);
   }
   getOktaStore(store).users.update(user.id, { last_login_at: nowIso() });
