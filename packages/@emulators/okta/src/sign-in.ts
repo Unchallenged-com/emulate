@@ -186,6 +186,18 @@ function zoneContains(zone: OktaNetworkZone | undefined, chain: string[]): boole
   return chain.slice(-CHAIN_ADDRESSES_CHECKED, -1).some((address) => listed("gateways", address));
 }
 
+/**
+ * Whether an active `BLOCKLIST` zone holds the request's IP chain. Such zones "deny access ... before policy
+ * evaluation" and apply "to all URLs for the org"
+ * (https://developer.okta.com/docs/api/openapi/okta-management/management/tag/NetworkZone/).
+ */
+export function blockedByZone(store: Store, c: Context<AppEnv>): boolean {
+  const zones = getOktaStore(store).zones.findBy("usage", "BLOCKLIST");
+  if (zones.length === 0) return false;
+  const chain = ipChain(c);
+  return zones.some((zone) => zoneContains(zone, chain));
+}
+
 // The `network` condition of a rule (PolicyNetworkCondition): `ANYWHERE`, or `ZONE` with "a set of network zones to be
 // included or excluded", the admin console's "In zone" and "Not in zone"
 // (https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Policy/).

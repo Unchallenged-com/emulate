@@ -28,6 +28,7 @@ import { signInRoutes } from "./routes/sign-in.js";
 import { oauthRoutes } from "./routes/oauth.js";
 import { userRoutes } from "./routes/users.js";
 import { oktaError } from "./route-helpers.js";
+import { blockedByZone } from "./sign-in.js";
 import { getOktaStore } from "./store.js";
 
 export { getOktaStore, type OktaStore } from "./store.js";
@@ -306,6 +307,15 @@ export function seedFromConfig(store: Store, _baseUrl: string, config: OktaSeedC
 export const oktaPlugin: ServicePlugin = {
   name: "okta",
   register(app: Hono<AppEnv>, store: Store, webhooks: WebhookDispatcher, baseUrl: string, tokenMap?: TokenMap): void {
+    // Clients in a blocklist zone "see a 403 (access denied) error" before any policy is evaluated
+    // (https://help.okta.com/en-us/content/topics/security/healthinsight/blocklist-network-zone.htm). Okta documents
+    // neither the body nor a System Log event: the emulator answers Okta's usual 403 and records nothing. Its own
+    // routes (`/_emulate`, `/_okta`) are not the org's and stay reachable.
+    app.use("*", async (c, next) => {
+      if (c.req.path.startsWith("/_") || !blockedByZone(store, c)) return next();
+      return oktaError(c, 403, "E0000006", "You do not have permission to perform the requested action");
+    });
+
     // Management API authentication is permissive by default: an unknown credential acts as the default user.
     // Strict mode requires a token the emulator issued, and Okta answers an unknown one with E0000011.
     app.use("*", async (c, next) => {
