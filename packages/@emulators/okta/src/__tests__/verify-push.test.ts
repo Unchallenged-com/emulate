@@ -209,7 +209,9 @@ describe("Okta Verify push through the Authentication API", () => {
 
     const pending = await onlyPending(app);
     expect(pending).toMatchObject({ factorId: "opf_alice", user: { login: "alice@example.com" } });
-    expect(pending.verifyUrl).toMatch(new RegExp(`^${base}/idp/authenticators/aut\\w+/transactions/ft\\w+/verify$`));
+    expect(pending.verifyUrl).toMatch(
+      new RegExp(`^${base}/idp/authenticators/aut\\w+/transactions/ft[\\w-]{32}/verify$`),
+    );
     const approved = await answerPush(app, pending.verifyUrl, "APPROVE");
     expect(approved.status).toBe(204);
 
