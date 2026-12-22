@@ -131,7 +131,7 @@ Policies of every type and their rules are stored with their `conditions`, `sett
 
 ### System Log
 
-The emulator records what users, administrators and clients do as Okta's System Log events (LogEvent records, with Okta's event types, actor, client address, targets, outcome and transaction):
+The emulator records what users, administrators and clients do as Okta's System Log events (LogEvent records, with Okta's event types, actor, client address, targets, outcome and transaction). An event's `request.ipChain` lists the request's addresses from the client to Okta (its `X-Forwarded-For` addresses, then the address that reached the emulator), and `client.ipAddress` is the last address of that chain that is not a proxy of an active IP zone:
 
 - Sign-ins: the steps of a sign-in with a password (see Sign-in), `user.session.start` at the account picker, `user.authentication.sso` when a user signs in to an app linked to the OIDC client (its `credentials.oauthClient.client_id`), `app.generic.unauth_app_access_attempt` when that app refuses an unassigned user, and `user.session.end` at logout with an `id_token_hint` the emulator issued.
 - OAuth, as `app.oauth2.*` for the org server and `app.oauth2.as.*` for custom servers: `authorize.code`, `token.grant.access_token`, `token.grant.id_token` and `token.grant.refresh_token` for each token a grant issues, and `token.revoke` when a known token is revoked.
