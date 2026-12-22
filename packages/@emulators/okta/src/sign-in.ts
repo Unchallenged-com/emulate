@@ -449,8 +449,9 @@ class SignInEvents {
     let enrollment: LogTarget;
     if (factor === "password") enrollment = this.passwordEnrollment({ methodTypeUsed: "Password" });
     else if (push) {
-      // 2024 records of Okta Verify push answers: the enrollment is the `pfd` authenticator enrollment, and an
-      // approval names the properties the device verified.
+      // Records of Okta Verify push answers: the enrollment is the `pfd` authenticator enrollment, and an approval
+      // names the properties the device verified. USER_VERIFYING is there when the phone checks the user's biometrics
+      // before approving, which every recorded approval shows.
       enrollment = {
         id: factor.enrollment_id ?? factor.factor_id,
         type: "AuthenticatorEnrollment",
@@ -458,7 +459,9 @@ class SignInEvents {
         displayName: "Okta Verify",
         detailEntry: {
           methodTypeUsed: "Get a push notification",
-          ...(ok ? { methodUsedVerifiedProperties: "[USER_PRESENCE, DEVICE_BOUND, HARDWARE_PROTECTED]" } : {}),
+          ...(ok
+            ? { methodUsedVerifiedProperties: "[USER_PRESENCE, DEVICE_BOUND, USER_VERIFYING, HARDWARE_PROTECTED]" }
+            : {}),
         },
       };
     } else {

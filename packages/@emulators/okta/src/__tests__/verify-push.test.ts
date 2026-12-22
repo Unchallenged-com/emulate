@@ -261,7 +261,7 @@ describe("Okta Verify push through the Authentication API", () => {
           displayName: "Okta Verify",
           detailEntry: {
             methodTypeUsed: "Get a push notification",
-            methodUsedVerifiedProperties: "[USER_PRESENCE, DEVICE_BOUND, HARDWARE_PROTECTED]",
+            methodUsedVerifiedProperties: "[USER_PRESENCE, DEVICE_BOUND, USER_VERIFYING, HARDWARE_PROTECTED]",
           },
         },
       ],
