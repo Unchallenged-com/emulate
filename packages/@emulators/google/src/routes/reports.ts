@@ -7,7 +7,7 @@ import {
   requireSuperAdmin,
   selectFields,
 } from "../directory.js";
-import type { GoogleActivity, GoogleActivityParameter } from "../entities.js";
+import type { GoogleActivity, GoogleActivityParameter, GoogleActivityResource } from "../entities.js";
 import { googleApiError } from "../helpers.js";
 import { activityResource } from "../reports.js";
 import { buildReportsDiscoveryDocument } from "../reports-discovery.js";
@@ -71,7 +71,6 @@ const UNSUPPORTED = [
   "networkInfoFilter",
   "statusFilter",
   "deviceFilter",
-  "resourceDetailsFilter",
   "agentInfoFilter",
   "includeSensitiveData",
 ];
@@ -131,6 +130,50 @@ function satisfies(parameters: GoogleActivityParameter[], condition: Condition):
   return condition.operator === "<>"
     ? values.every((v) => compare(v, "<>", condition.value))
     : values.some((v) => compare(v, condition.operator, condition.value));
+}
+
+type ResourceCondition = { path: string[]; operator: "=" | "!=" | ":"; value: string };
+
+/**
+ * `resourceDetailsFilter`: "an AND separated list composed of Resource Details fields manipulated by relational
+ * operators", `=`, `!=` and `:`, each field written `resourceDetails.<field>` with inner fields "traversed using the
+ * `.` operator", and "a maximum of 5 fields". Google shows the values quoted; the emulator refuses other forms.
+ */
+function parseResourceFilter(filter: string): ResourceCondition[] | null {
+  const parts = filter.trim().split(/\s+AND\s+/);
+  if (parts.length > 5) return null;
+  const conditions: ResourceCondition[] = [];
+  for (const part of parts) {
+    const match = /^resourceDetails((?:\.[A-Za-z]\w*)+)\s*(!=|=|:)\s*"([^"]*)"$/.exec(part);
+    if (!match) return null;
+    conditions.push({
+      path: match[1].slice(1).split("."),
+      operator: match[2] as ResourceCondition["operator"],
+      value: match[3],
+    });
+  }
+  return conditions;
+}
+
+// The values at a field path, through objects and repeated fields alike.
+function fieldValues(node: unknown, path: string[]): string[] {
+  if (Array.isArray(node)) return node.flatMap((item) => fieldValues(item, path));
+  if (path.length === 0) return node === undefined || node === null || typeof node === "object" ? [] : [String(node)];
+  if (typeof node !== "object" || node === null) return [];
+  return fieldValues((node as Record<string, unknown>)[path[0]], path.slice(1));
+}
+
+/**
+ * Whether one resource of the activity satisfies every condition, as the documented hierarchy of IDs (a resource, then
+ * its applied label, then the label's field) names a single resource. `:` checks that a repeated field contains the
+ * value; `!=` holds when the field does not have it.
+ */
+function matchesResource(resources: GoogleActivityResource[], conditions: ResourceCondition[]): boolean {
+  return resources.some((resource) =>
+    conditions.every(
+      ({ path, operator, value }) => fieldValues(resource, path).includes(value) !== (operator === "!="),
+    ),
+  );
 }
 
 // Page tokens hold the position of the last activity returned, so new activities do not shift the next page.
@@ -193,6 +236,9 @@ export function reportsRoutes({ app, store, baseUrl }: RouteContext): void {
     const eventName = c.req.query("eventName");
     const conditions = parseFilters(c.req.query("filters") ?? "");
     const actorIp = c.req.query("actorIpAddress");
+    const resourceFilter = c.req.query("resourceDetailsFilter");
+    const resourceConditions = resourceFilter === undefined ? null : parseResourceFilter(resourceFilter);
+    if (resourceFilter !== undefined && !resourceConditions) return invalid(c, "Invalid Input: resourceDetailsFilter");
 
     const matching = gs.activities
       .findBy("application_name", application)
@@ -201,6 +247,7 @@ export function reportsRoutes({ app, store, baseUrl }: RouteContext): void {
         if (time < start || time > end) return false;
         if (user && activity.actor_profile_id !== user.uid) return false;
         if (actorIp && activity.ip_address !== actorIp) return false;
+        if (resourceConditions && !matchesResource(activity.resource_details ?? [], resourceConditions)) return false;
         // "When retrieving by eventName, the API retrieves the activities where this event occurred. For each
         // activity, the response includes all of the activity's events including the event specified."
         const events = activity.events.filter((event) => !eventName || event.name === eventName);
