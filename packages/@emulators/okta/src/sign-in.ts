@@ -146,25 +146,53 @@ function gatewayContains(entry: unknown, address: { bits: number; value: bigint 
 }
 
 /**
- * Whether a client address is in a zone. In an IP zone, "a request's IP address must match the gateway to be
- * considered within zone" (https://help.okta.com/oie/en-us/content/topics/security/network/about-ip-zones.htm); the
- * emulator sees one client address, not the IP chain, so the zone's trusted proxies are not walked. A dynamic zone
- * holds no address, as the emulator knows no address's location, ASN or IP service, and neither does an inactive one.
+ * The IP chain of a request, "the IP addresses of all the network hops between the originating request and Okta":
+ * the addresses `X-Forwarded-For` lists, then the client address the listener recorded, which already is that
+ * header's last address when a proxy on the loopback interface added it.
  */
-function zoneContains(zone: OktaNetworkZone | undefined, address: string | undefined): boolean {
-  if (!zone || zone.status !== "ACTIVE" || zone.type !== "IP" || !address) return false;
-  const parsed = parseAddress(address);
-  const gateways = zone.fields.gateways;
-  return Boolean(parsed && Array.isArray(gateways) && gateways.some((entry) => gatewayContains(entry, parsed)));
+function ipChain(c: Context<AppEnv>): string[] {
+  const last = clientAddress(c.req.raw);
+  if (!last) return [];
+  const forwarded = (c.req.header("X-Forwarded-For") ?? "")
+    .split(",")
+    .map((address) => address.trim().replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, "$1"))
+    .filter(Boolean);
+  if (forwarded.at(-1) === last) forwarded.pop();
+  return [...forwarded, last];
+}
+
+// Okta walks the IP chain back through trusted proxies, five addresses at most
+// (https://help.okta.com/oie/en-us/content/topics/security/network/about-ip-zones.htm).
+const CHAIN_ADDRESSES_CHECKED = 5;
+
+/**
+ * Whether a request's IP chain is in a zone. In an IP zone, the request is inside when the last address before Okta
+ * matches a gateway, or when it is one of the zone's proxies and an earlier address of the chain, within the last five,
+ * matches a gateway: "Traffic is considered to come from a trusted zone only when the gateway IP and the proxy IP are
+ * in the same zone" (https://help.okta.com/oie/en-us/content/topics/security/network/about-ip-zones.htm). A dynamic
+ * zone holds no address, as the emulator knows no address's location, ASN or IP service, and neither does an inactive
+ * one.
+ */
+function zoneContains(zone: OktaNetworkZone | undefined, chain: string[]): boolean {
+  if (!zone || zone.status !== "ACTIVE" || zone.type !== "IP" || chain.length === 0) return false;
+  const listed = (key: "gateways" | "proxies", address: string) => {
+    const parsed = parseAddress(address);
+    const entries = zone.fields[key];
+    return Boolean(parsed && Array.isArray(entries) && entries.some((entry) => gatewayContains(entry, parsed)));
+  };
+  const last = chain.at(-1)!;
+  if (listed("gateways", last)) return true;
+  if (!listed("proxies", last)) return false;
+  return chain.slice(-CHAIN_ADDRESSES_CHECKED, -1).some((address) => listed("gateways", address));
 }
 
 // The `network` condition of a rule (PolicyNetworkCondition): `ANYWHERE`, or `ZONE` with "a set of network zones to be
 // included or excluded", the admin console's "In zone" and "Not in zone"
 // (https://developer.okta.com/docs/api/openapi/okta-management/management/tag/Policy/).
-function networkMatch(okta: OktaStore, conditions: Record<string, unknown> | null, address: string | undefined) {
+function networkMatch(okta: OktaStore, conditions: Record<string, unknown> | null, chain: string[]) {
   const network = objectAt(conditions, "network");
   if (network?.connection !== "ZONE") return true;
-  const inZone = (zoneId: string) => zoneContains(okta.zones.findOneBy("zone_id", zoneId), address);
+  const inZone = (zoneId: string) => zoneContains(okta.zones.findOneBy("zone_id", zoneId), chain);
   if (stringsAt(network, "exclude")?.some(inZone)) return false;
   const include = stringsAt(network, "include");
   return !include?.length || include.some(inZone);
@@ -184,20 +212,14 @@ function applicablePolicy(okta: OktaStore, type: string, user: OktaUser, groups:
     .sort(byPriority)[0];
 }
 
-function matchingRule(
-  okta: OktaStore,
-  policy: OktaPolicy,
-  user: OktaUser,
-  groups: Set<string>,
-  address: string | undefined,
-) {
+function matchingRule(okta: OktaStore, policy: OktaPolicy, user: OktaUser, groups: Set<string>, chain: string[]) {
   return okta.policyRules
     .findBy("policy_id", policy.policy_id)
     .filter(
       (rule) =>
         rule.status === "ACTIVE" &&
         peopleMatch(rule.conditions, user, groups) &&
-        networkMatch(okta, rule.conditions, address),
+        networkMatch(okta, rule.conditions, chain),
     )
     .sort(byPriority)[0];
 }
@@ -216,11 +238,11 @@ function ruleTarget(id: string, name: string, factorMode: FactorMode): LogTarget
  * The global session policy's rule. The default rule of a new org "allows access with a password, IdP, or any factor
  * allowed by the app sign-in policies"; a stored `OKTA_SIGN_ON` rule asks for a factor with `requireFactor`.
  */
-export function globalSessionRule(store: Store, user: OktaUser, address: string | undefined) {
+export function globalSessionRule(store: Store, user: OktaUser, chain: string[]) {
   const okta = getOktaStore(store);
   const groups = userGroups(okta, user);
   const policy = applicablePolicy(okta, "OKTA_SIGN_ON", user, groups);
-  const rule: OktaPolicyRule | undefined = policy ? matchingRule(okta, policy, user, groups, address) : undefined;
+  const rule: OktaPolicyRule | undefined = policy ? matchingRule(okta, policy, user, groups, chain) : undefined;
   if (!rule) {
     return {
       access: "ALLOW" as const,
@@ -250,12 +272,12 @@ function durationMs(value: unknown): number | null {
 }
 
 /** The app sign-in policy's rule: the stored `ACCESS_POLICY` assigned to the app, else the default preset. */
-function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser, address: string | undefined) {
+function appSignInRule(store: Store, app: OktaApp | undefined, user: OktaUser, chain: string[]) {
   const okta = getOktaStore(store);
   const policy = app?.access_policy_id ? okta.policies.findOneBy("policy_id", app.access_policy_id) : undefined;
   const rule =
     policy?.type === "ACCESS_POLICY" && policy.status === "ACTIVE"
-      ? matchingRule(okta, policy, user, userGroups(okta, user), address)
+      ? matchingRule(okta, policy, user, userGroups(okta, user), chain)
       : undefined;
   if (!rule) {
     return {
@@ -283,9 +305,9 @@ export function evaluateSignOn(
   app: OktaApp | undefined,
   user: OktaUser,
 ): SignOnDecision {
-  const address = clientAddress(c.req.raw);
-  const global = globalSessionRule(store, user, address);
-  const appRule = appSignInRule(store, app, user, address);
+  const chain = ipChain(c);
+  const global = globalSessionRule(store, user, chain);
+  const appRule = appSignInRule(store, app, user, chain);
   return {
     access: global.access === "DENY" || appRule.access === "DENY" ? "DENY" : "ALLOW",
     factorMode: global.factorMode === "2FA" || appRule.factorMode === "2FA" ? "2FA" : "1FA",
@@ -680,7 +702,7 @@ export function passwordStep(
   const decision =
     transaction.api === "idx"
       ? evaluateSignOn(store, c, transactionApp(store, transaction), user)
-      : { ...globalSessionRule(store, user, clientAddress(c.req.raw)), reauthenticateMs: null, rules: [] };
+      : { ...globalSessionRule(store, user, ipChain(c)), reauthenticateMs: null, rules: [] };
   const factors = totpFactors(store, user);
 
   if (decision.access === "DENY") {

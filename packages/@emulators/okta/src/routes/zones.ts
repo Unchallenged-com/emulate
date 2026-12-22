@@ -6,7 +6,7 @@ import { getOktaStore } from "../store.js";
 import { recordManagementEvent, type LogEventType, type LogTarget } from "../system-log.js";
 
 // Network zones: https://developer.okta.com/docs/api/openapi/okta-management/management/tag/NetworkZone/
-// The emulator stores them; sign-in rules match the client address against them (sign-in.ts), and blocklist zones
+// The emulator stores them; sign-in rules match the request's IP chain against them (sign-in.ts), and blocklist zones
 // are not enforced.
 
 const ZONE_TYPES = new Set(["IP", "DYNAMIC", "DYNAMIC_V2"]);

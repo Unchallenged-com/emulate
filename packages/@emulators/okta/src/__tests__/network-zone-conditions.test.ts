@@ -279,6 +279,51 @@ describe("Okta network zone conditions in sign-in rules", () => {
     expect((await authn(other, OFFICE, "bob@example.com")).status).toBe(401);
   });
 
+  it("walks the IP chain back through the zone's trusted proxies, at most five addresses, to find a gateway", async () => {
+    const app = createTestApp();
+    const zone = await call(app, "POST", "/api/v1/zones", {
+      type: "IP",
+      name: "Offices behind the proxies",
+      gateways: [{ type: "RANGE", value: "198.51.100.10-198.51.100.20" }],
+      proxies: [{ type: "CIDR", value: "192.0.2.0/24" }],
+    });
+    const other = await call(app, "POST", "/api/v1/zones", {
+      type: "IP",
+      name: "Another zone's proxy",
+      proxies: [{ type: "CIDR", value: "203.0.113.200/32" }],
+    });
+    expect(other.status).toBe(200);
+    await denyOutside(app, zone.body.id);
+    const status = async (peer: string, forwardedFor: string) =>
+      (
+        await app.request(
+          from(peer, "/api/v1/authn", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              "X-Forwarded-For": forwardedFor,
+            },
+            body: JSON.stringify({ username: "bob@example.com", password: PASSWORD }),
+          }),
+        )
+      ).status;
+
+    // The last address before Okta is a trusted proxy: the chain is walked back to the office gateway.
+    expect(await status("192.0.2.5", OFFICE)).toBe(200);
+    expect(await status("192.0.2.5", `${OFFICE}, 192.0.2.6`)).toBe(200);
+    expect(await status("192.0.2.5", OUTSIDE)).toBe(401);
+    // A proxy on the loopback interface hands over the last address, a trusted proxy here.
+    expect(await status("127.0.0.1", `${OFFICE}, 192.0.2.5`)).toBe(200);
+    // An address that is not a proxy of the zone is not walked through.
+    expect(await status(OUTSIDE, OFFICE)).toBe(401);
+    // The gateway and the proxy must be in the same zone.
+    expect(await status("203.0.113.200", OFFICE)).toBe(401);
+    // Five addresses are checked, the last one included.
+    expect(await status("192.0.2.5", `${OFFICE}, 192.0.2.2, 192.0.2.3, 192.0.2.4`)).toBe(200);
+    expect(await status("192.0.2.5", `${OFFICE}, 192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4`)).toBe(401);
+  });
+
   it("keeps rules without a network condition, or with ANYWHERE, applying to requests with no recorded address", async () => {
     const app = createTestApp();
     const policy = await call(app, "POST", "/api/v1/policies", { type: "OKTA_SIGN_ON", name: "Everyone" });
