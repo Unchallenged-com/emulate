@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "crypto";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
-import type { RouteContext } from "@emulators/core";
+import type { Context, RouteContext } from "@emulators/core";
 import {
   escapeHtml,
   escapeAttr,
@@ -410,27 +410,33 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
   // ---------- Token revocation ----------
 
-  app.post("/oauth2/revoke", async (c) => {
+  async function revocationBodyToken(c: Context): Promise<string> {
     const contentType = c.req.header("Content-Type") ?? "";
     const rawText = await c.req.text();
 
-    let token: string;
     if (contentType.includes("application/json")) {
       try {
         const parsed = JSON.parse(rawText);
-        token = typeof parsed.token === "string" ? parsed.token : "";
+        return typeof parsed.token === "string" ? parsed.token : "";
       } catch {
-        token = "";
+        return "";
       }
-    } else {
-      const params = new URLSearchParams(rawText);
-      token = params.get("token") ?? "";
     }
+    return new URLSearchParams(rawText).get("token") ?? "";
+  }
 
+  function revoke(c: Context, token: string) {
     if (token) {
       revokeToken(store, tokenMap, token);
     }
 
     return c.body(null, 200);
-  });
+  }
+
+  app.post("/oauth2/revoke", async (c) => revoke(c, await revocationBodyToken(c)));
+
+  // Google still serves its earlier revocation endpoint, which clients call with GET and the token in the query string.
+  const legacyRevoke = async (c: Context) => revoke(c, (await revocationBodyToken(c)) || (c.req.query("token") ?? ""));
+  app.get("/o/oauth2/revoke", legacyRevoke);
+  app.post("/o/oauth2/revoke", legacyRevoke);
 }

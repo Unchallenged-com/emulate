@@ -120,6 +120,7 @@ Google Calendar discovery:
 
 Google OIDC:
   Discovery advertises RS256 ID tokens, and GET /oauth2/v3/certs returns the RSA public key used to verify them.
+  GET or POST /o/oauth2/revoke, the legacy revocation endpoint, takes the token in the query string or the body.
   Set google.strict_scopes: true in seed config to validate issued access tokens, expiry, revocation, and method scopes.
   Strict mode returns Google-style 401/403 errors and limits userinfo claims; bearer-token defaults remain permissive.
 

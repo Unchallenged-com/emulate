@@ -15,6 +15,7 @@ npm install @emulators/google
 ### OAuth & OIDC
 - `GET /o/oauth2/v2/auth` — authorization endpoint
 - `POST /oauth2/token` — token exchange
+- `GET /o/oauth2/revoke`, `POST /o/oauth2/revoke` — legacy token revocation, with the `token` in the query string or the body; revokes as `POST /oauth2/revoke` does
 - `GET /oauth2/v2/userinfo` — get user info
 - `GET /.well-known/openid-configuration` — OIDC discovery document
 - `GET /oauth2/v3/certs` — JSON Web Key Set (JWKS) with the RSA public key for ID token verification
