@@ -74,6 +74,13 @@ export function zoneRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
       zoneData: JSON.stringify({ type: zone.type, ...zone.fields }),
     });
 
+  // A policy or a rule uses a zone its `network` condition includes or excludes, whatever its status.
+  const zoneInUse = (zoneId: string) =>
+    [...oktaStore.policies.all(), ...oktaStore.policyRules.all()].some(({ conditions }) => {
+      const network = conditions?.network as { include?: unknown; exclude?: unknown } | undefined;
+      return [network?.include, network?.exclude].some((list) => Array.isArray(list) && list.includes(zoneId));
+    });
+
   const invalid = (c: Context<AppEnv>, cause: string) =>
     oktaError(c, 400, "E0000001", "Api validation failed: zone", [{ errorSummary: cause }]);
 
@@ -144,6 +151,9 @@ export function zoneRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     if (zone.status === "ACTIVE") {
       return oktaError(c, 403, "E0000107", "The entity is not in the expected state for the requested transition.");
     }
+    // "You can't delete a Network Zone that's used by a Policy or Rule." Okta documents no error for it: the emulator
+    // answers as it does for an invalid zone.
+    if (zoneInUse(zone.zone_id)) return invalid(c, "The network zone is used by a policy or a rule");
     oktaStore.zones.delete(zone.id);
     record(c, auth, "zone.delete", zone);
     return c.body(null, 204);

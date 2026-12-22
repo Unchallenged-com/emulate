@@ -193,6 +193,44 @@ describe("Okta network zones", () => {
     expect(JSON.parse(recorded[2].debugContext.debugData.zoneData)).toMatchObject({ type: "IP" });
   });
 
+  it("refuses to delete a zone a policy or a rule uses, until none does", async () => {
+    const app = createTestApp();
+    const office = await call(app, "POST", "/api/v1/zones", ipZone);
+    const branch = await call(app, "POST", "/api/v1/zones", { ...ipZone, name: "Branch" });
+    const [officeId, branchId] = [office.body.id, branch.body.id];
+    const policy = await call(app, "POST", "/api/v1/policies", {
+      ...signOnPolicy,
+      conditions: { network: { connection: "ZONE", exclude: [branchId] } },
+    });
+    const rule = await call(app, "POST", `/api/v1/policies/${policy.body.id}/rules`, {
+      ...mfaRule,
+      conditions: { network: { connection: "ZONE", include: [officeId, branchId] } },
+    });
+    for (const id of [officeId, branchId]) {
+      expect((await call(app, "POST", `/api/v1/zones/${id}/lifecycle/deactivate`)).status).toBe(200);
+    }
+
+    for (const id of [officeId, branchId]) {
+      const refused = await call(app, "DELETE", `/api/v1/zones/${id}`);
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({
+        errorCode: "E0000001",
+        errorSummary: "Api validation failed: zone",
+        errorCauses: [{ errorSummary: "The network zone is used by a policy or a rule" }],
+      });
+      expect((await call(app, "GET", `/api/v1/zones/${id}`)).status).toBe(200);
+    }
+    expect(await events(app, "zone.delete")).toEqual([]);
+
+    await call(app, "PUT", `/api/v1/policies/${policy.body.id}/rules/${rule.body.id}`, {
+      ...mfaRule,
+      conditions: { network: { connection: "ZONE", include: [branchId] } },
+    });
+    expect((await call(app, "DELETE", `/api/v1/zones/${officeId}`)).status).toBe(204);
+    // The branch zone is still in the policy's own condition and in the rule's.
+    expect((await call(app, "DELETE", `/api/v1/zones/${branchId}`)).status).toBe(400);
+  });
+
   it("requires addresses for an IP zone and keeps a zone's type", async () => {
     const app = createTestApp();
     expect((await call(app, "POST", "/api/v1/zones", { type: "IP", name: "Empty" })).status).toBe(400);

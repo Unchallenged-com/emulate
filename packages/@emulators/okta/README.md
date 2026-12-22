@@ -126,7 +126,7 @@ Policies of every type and their rules are stored with their `conditions`, `sett
 - `GET`, `PUT`, `DELETE /api/v1/policies/:policyId/rules/:ruleId` — get, replace, delete a rule
 - `POST /api/v1/policies/:policyId/rules/:ruleId/lifecycle/activate` and `deactivate`
 - `GET`, `POST /api/v1/zones` — list, create network zones
-- `GET`, `PUT`, `DELETE /api/v1/zones/:zoneId` — get, replace, delete a zone (an `ACTIVE` zone cannot be deleted)
+- `GET`, `PUT`, `DELETE /api/v1/zones/:zoneId` — get, replace, delete a zone (an `ACTIVE` zone, or one a policy or rule uses, cannot be deleted)
 - `POST /api/v1/zones/:zoneId/lifecycle/activate` and `deactivate`
 
 ### System Log
