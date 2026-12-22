@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "crypto";
 import { SignJWT, exportJWK, exportPKCS8, exportSPKI, generateKeyPair } from "jose";
 import forge from "node-forge";
-import type { RouteContext } from "@emulators/core";
+import type { Context, RouteContext } from "@emulators/core";
 import {
   escapeHtml,
   escapeAttr,
@@ -529,24 +529,23 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
 
   // ---------- Token revocation ----------
 
-  app.post("/oauth2/revoke", async (c) => {
+  async function revocationBodyToken(c: Context): Promise<string> {
     const contentType = c.req.header("Content-Type") ?? "";
     const rawText = await c.req.text();
 
-    let token: string;
     if (contentType.includes("application/json")) {
       try {
         const parsed = JSON.parse(rawText);
-        token = typeof parsed.token === "string" ? parsed.token : "";
+        return typeof parsed.token === "string" ? parsed.token : "";
       } catch {
-        token = "";
+        return "";
       }
-    } else {
-      const params = new URLSearchParams(rawText);
-      token = params.get("token") ?? "";
     }
+    return new URLSearchParams(rawText).get("token") ?? "";
+  }
 
-    token ||= c.req.query("token") ?? "";
+  async function revoke(c: Context) {
+    const token = (await revocationBodyToken(c)) || (c.req.query("token") ?? "");
     const grant = token ? tokenGrant(store, token) : undefined;
     const known = token ? revokeToken(store, tokenMap, token) : false;
     if (grant) recordTokenEvent(c, store, grant.email, "revoke", grant.clientId, grant.scope);
@@ -559,5 +558,11 @@ export function oauthRoutes({ app, store, baseUrl, tokenMap }: RouteContext): vo
     }
 
     return c.body(null, 200);
-  });
+  }
+
+  app.post("/oauth2/revoke", revoke);
+
+  // Google still serves its earlier revocation endpoint, which clients call with GET and the token in the query string.
+  app.get("/o/oauth2/revoke", revoke);
+  app.post("/o/oauth2/revoke", revoke);
 }

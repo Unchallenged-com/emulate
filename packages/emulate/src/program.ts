@@ -122,6 +122,7 @@ Google Admin SDK Reports:
 Google OIDC:
   Refresh-token grants return an access token and an RS256-signed ID token.
   POST /oauth2/revoke accepts tokens in query parameters, form bodies, or JSON bodies.
+  GET or POST /o/oauth2/revoke, the legacy revocation endpoint, takes the token in the query string or the body.
   The token endpoint accepts client credentials in the body or an HTTP Basic header (client_secret_basic); with OAuth clients configured, body credentials that do not match the header return 400 invalid_request.
   Discovery advertises RS256 ID tokens. GET /oauth2/v3/certs returns JWKS; GET /oauth2/v1/certs returns matching PEM X.509 certificates.
   Both certificate endpoints advertise a one-hour cache lifetime. Signing keys do not rotate during the process lifetime.

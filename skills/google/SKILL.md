@@ -43,6 +43,7 @@ GOOGLE_EMULATOR_URL=http://localhost:4002
 |-----------------|-------------|
 | `https://accounts.google.com/o/oauth2/v2/auth` | `$GOOGLE_EMULATOR_URL/o/oauth2/v2/auth` |
 | `https://oauth2.googleapis.com/token` | `$GOOGLE_EMULATOR_URL/oauth2/token` |
+| `https://accounts.google.com/o/oauth2/revoke` | `$GOOGLE_EMULATOR_URL/o/oauth2/revoke` |
 | `https://www.googleapis.com/oauth2/v2/userinfo` | `$GOOGLE_EMULATOR_URL/oauth2/v2/userinfo` |
 | `https://accounts.google.com/.well-known/openid-configuration` | `$GOOGLE_EMULATOR_URL/.well-known/openid-configuration` |
 | `https://www.googleapis.com/oauth2/v1/certs` | `$GOOGLE_EMULATOR_URL/oauth2/v1/certs` |
@@ -311,6 +312,12 @@ curl -X POST http://localhost:4002/oauth2/revoke \
 ```
 
 `POST /oauth2/revoke` accepts an access or refresh token in the `token` query parameter, a form body, or a JSON body. A non-empty body token takes precedence over the query parameter.
+
+The legacy endpoint `/o/oauth2/revoke` also accepts `GET` and `POST` with the `token` in the query string or the body, and revokes as `POST /oauth2/revoke` does:
+
+```bash
+curl "http://localhost:4002/o/oauth2/revoke?token=google_..."
+```
 
 ## Gmail API
 

@@ -1122,6 +1122,7 @@ The token endpoint also accepts a service account's signed assertion (`grant_typ
 
 - `GET /o/oauth2/v2/auth` - authorization endpoint
 - `POST /oauth2/token` - token exchange
+- `GET /o/oauth2/revoke`, `POST /o/oauth2/revoke` - legacy token revocation, with the `token` in the query string or the body; revokes as `POST /oauth2/revoke` does
 - `GET /oauth2/v2/userinfo` - get user info
 - `GET /.well-known/openid-configuration` - OIDC discovery document
 - `GET /oauth2/v1/certs` — JSON map of key IDs to PEM-encoded X.509 signing certificates
