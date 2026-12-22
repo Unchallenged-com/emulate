@@ -210,6 +210,10 @@ describe("Okta sign-in page", () => {
       ],
     });
     expect(password.target[1].id).toMatch(/^lae/);
+    expect(password.target[1].detailEntry).toEqual({
+      methodTypeUsed: "Password",
+      methodUsedVerifiedProperties: "[USER_PRESENCE]",
+    });
     expect(challengeEval).toMatchObject({
       displayMessage: "Evaluation of sign-on policy",
       outcome: { reason: "Sign-on policy evaluation resulted in CHALLENGE" },
@@ -312,6 +316,8 @@ describe("Okta sign-in page", () => {
       ["user.authentication.auth_via_mfa", "FAILURE", "INVALID_CREDENTIALS", "INFO"],
       ["user.session.start", "FAILURE", "INVALID_CREDENTIALS", "WARN"],
     ]);
+    // A failed check names the method used, not the properties it verified.
+    expect(failures[0].target[1].detailEntry).toEqual({ methodTypeUsed: "Password" });
     expect(failures[1]).toMatchObject({
       legacyEventType: "core.user_auth.login_failed",
       target: [{ type: "AuthenticatorEnrollment", displayName: "Password" }, { id: "0oa_portal" }],

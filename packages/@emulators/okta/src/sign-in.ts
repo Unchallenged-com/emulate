@@ -415,9 +415,14 @@ class SignInEvents {
 
   /** A factor checked: `user.authentication.auth_via_mfa`, for the password as for the second factor. */
   factorCheck(factor: OktaFactor | "password", ok: boolean): void {
+    // A successful check also lists the properties the method verified, as records from 2023 to 2025 show; a
+    // failed one only names the method.
     const enrollment =
       factor === "password"
-        ? this.passwordEnrollment({ methodTypeUsed: "Password" })
+        ? this.passwordEnrollment({
+            methodTypeUsed: "Password",
+            ...(ok ? { methodUsedVerifiedProperties: "[USER_PRESENCE]" } : {}),
+          })
         : {
             id: factor.factor_id,
             type: "AuthenticatorEnrollment",
