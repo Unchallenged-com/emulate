@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { clientAddress, type AppEnv, type Context, type Store } from "@emulators/core";
+import type { AppEnv, Context, Store } from "@emulators/core";
 import type { OktaApp, OktaGroup, OktaOAuthClient, OktaUser } from "./entities.js";
 import { userDisplayName } from "./helpers.js";
+import { clientIp, ipChain } from "./ip-chain.js";
 import { getOktaStore } from "./store.js";
 
 // Okta's System Log record, the LogEvent schema of the management API:
@@ -263,7 +264,11 @@ function deviceOf(ua: string, browser: string): string {
 export function recordLogEvent(store: Store, c: Context<AppEnv>, input: LogEventInput): LogEvent {
   const known = EVENT_TYPES[input.eventType];
   const requestId = requestIdOf(c);
-  const ip = clientAddress(c.req.raw) ?? null;
+  // `client.ipAddress` is the chain's first address that is not a trusted proxy, and `request.ipChain` the whole chain
+  // "in the format of clientIp, proxy1, proxy2"
+  // (https://developer.okta.com/docs/api/openapi/okta-management/management/tag/SystemLog/).
+  const chain = ipChain(c);
+  const ip = clientIp(store, chain) ?? null;
   const url = new URL(c.req.url);
   const rawUserAgent = c.req.header("User-Agent");
   const browser = rawUserAgent ? browserOf(rawUserAgent) : "UNKNOWN";
@@ -307,7 +312,12 @@ export function recordLogEvent(store: Store, c: Context<AppEnv>, input: LogEvent
     uuid: randomUUID(),
     version: "0",
     request: {
-      ipChain: ip ? [{ ip, geographicalContext: null, version: ip.includes(":") ? "V6" : "V4", source: null }] : [],
+      ipChain: chain.map((address) => ({
+        ip: address,
+        geographicalContext: null,
+        version: address.includes(":") ? "V6" : "V4",
+        source: null,
+      })),
     },
     target: input.target === null ? null : (input.target ?? []),
   };
